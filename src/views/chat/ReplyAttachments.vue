@@ -1,5 +1,5 @@
 <template>
-  <section v-if="reports.length" class="attachments">
+  <section v-if="reports.length || tables.length" class="attachments">
     <article v-for="(attachment, index) in reports" :key="index" class="attachment">
       <header class="attachment__header">
         <strong>{{ attachment.title }}</strong>
@@ -14,6 +14,29 @@
         </template>
       </div>
     </article>
+    <article v-for="(item, index) in tables" :key="'table-' + index" class="attachment">
+      <header class="attachment__header">
+        <strong>{{ item.attachment.title }}</strong>
+      </header>
+      <pre v-if="!item.table" class="attachment__raw">{{ item.attachment.content }}</pre>
+      <div v-else class="attachment__table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th v-for="column in item.table.columns" :key="column">{{ column }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, rowIndex) in item.table.rows" :key="rowIndex">
+              <td v-for="(cell, cellIndex) in row" :key="cellIndex">{{ cellText(cell) }}</td>
+            </tr>
+          </tbody>
+        </table>
+        <p v-if="item.table.total > item.table.rows.length" class="attachment__note">
+          {{ $t('CS_CHAT_ATTACHMENT_TABLE_OMITTED', { total: item.table.total, shown: item.table.rows.length }, '共 {total} 行，显示前 {shown} 行') }}
+        </p>
+      </div>
+    </article>
   </section>
 </template>
 
@@ -22,10 +45,27 @@ import { computed, ref } from 'vue'
 import type MarkdownIt from 'markdown-it'
 import ReplyChart from './ReplyChart.vue'
 import { createMarkdown, sanitizeHtml } from './markdown'
-import type { ReplyAttachment } from './type'
+import type { ReplyAttachment, TableAttachmentContent } from './type'
 
 const props = defineProps<{ attachments?: ReplyAttachment[] }>()
 const reports = computed(() => props.attachments?.filter((item) => item.type === 'REPORT') ?? [])
+const tables = computed(() => (props.attachments?.filter((item) => item.type === 'TABLE') ?? [])
+  .map((attachment) => ({ attachment, table: tableOf(attachment) })))
+
+function tableOf(attachment: ReplyAttachment): TableAttachmentContent | null {
+  try {
+    const parsed = JSON.parse(attachment.content) as Partial<TableAttachmentContent>
+    if (!Array.isArray(parsed.columns) || !Array.isArray(parsed.rows) || typeof parsed.total !== 'number') return null
+    return { columns: parsed.columns, rows: parsed.rows, total: parsed.total }
+  } catch {
+    return null
+  }
+}
+
+function cellText(value: unknown): string {
+  if (value !== null && typeof value === 'object') return JSON.stringify(value)
+  return value == null ? '' : String(value)
+}
 const expanded = ref(new Set([0]))
 const markdown: MarkdownIt = createMarkdown()
 
@@ -143,6 +183,38 @@ function toggle(index: number): void {
 }
 
 .markdown :deep(pre) {
+  white-space: pre-wrap;
+}
+
+.attachment__table-scroll {
+  overflow-x: auto;
+  padding: 0 14px 14px;
+}
+
+.attachment__table-scroll table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.attachment__table-scroll th,
+.attachment__table-scroll td {
+  padding: 8px 12px;
+  border: 1px solid var(--g2-border-color);
+  white-space: nowrap;
+}
+
+.attachment__table-scroll th {
+  background: var(--g2-bg-muted);
+  font-weight: 600;
+}
+
+.attachment__note,
+.attachment__raw {
+  margin: 8px 0 0;
+  color: var(--g2-text-secondary);
+  font-size: 13px;
   white-space: pre-wrap;
 }
 </style>

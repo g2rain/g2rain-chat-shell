@@ -69,9 +69,13 @@ export class ChatApi {
   ): Promise<void> {
     const http = getHttpClient()
     let gotResult = false
+    const payload: TurnRequest = {
+      ...req,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }
     await http.client.sse<TurnEvent, TurnRequest>(
       '/harness/v1/chat/completions',
-      req,
+      payload,
       (event) => {
         if (event.type === 'PROGRESS') {
           onProgress(event)

@@ -34,5 +34,16 @@ export const attachmentDemoMessage: ChatMessageItem = {
       '{ invalid json }',
       '```',
     ].join('\n'),
+  }, {
+    type: 'TABLE',
+    title: '订单明细',
+    content: JSON.stringify({
+      columns: ['单号', '金额', '买家'],
+      rows: [
+        ['ord-1', 1280, { name: '甲' }],
+        ['ord-2', 960, { name: '乙' }],
+      ],
+      total: 12,
+    }),
   }],
 }

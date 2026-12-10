@@ -15,7 +15,16 @@ export type ToolKind =
   | 'ANALYZE'
   | 'REPORT'
   | 'BUSINESS'
-export interface ReplyAttachment { type: string; title: string; content: string }
+export type ReplyAttachmentType = 'REPORT' | 'TABLE'
+
+/** 表格附件正文。rows 可能只是前若干行，total 为真实行数 */
+export interface TableAttachmentContent {
+  columns: string[]
+  rows: unknown[][]
+  total: number
+}
+
+export interface ReplyAttachment { type: ReplyAttachmentType; title: string; content: string }
 /** WARN：已完成，但附带须让用户知道的警告（detail 为警告说明） */
 export type StepStatus = 'RUNNING' | 'DONE' | 'WARN' | 'FAILED'
 
@@ -61,6 +70,8 @@ export interface TurnRequest {
   model?: string
   userInput?: string
   action?: ResumeAction
+  /** 用户时区（IANA 名），可空 */
+  timeZone?: string
 }
 
 /** 对应 studio `/agent_profile/options`（仅 id + 名称） */
