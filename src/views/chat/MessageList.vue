@@ -3,6 +3,8 @@
     <div v-if="loading" class="message-status">{{ $t('CS_CHAT_MSG_LOADING', '加载历史消息…') }}</div>
 
     <template v-else>
+      <div v-if="loadingEarlier" class="message-edge">{{ $t('CS_CHAT_MSG_LOADING_EARLIER', '加载更早消息…') }}</div>
+      <div v-else-if="messages.length && !hasEarlier" class="message-edge">{{ $t('CS_CHAT_MSG_NO_EARLIER', '没有更早的消息') }}</div>
       <div
         v-for="message in messages"
         :key="message.id"
@@ -92,6 +94,8 @@ import ReplyAttachments from './ReplyAttachments.vue'
 defineProps<{
   messages: ChatMessageItem[]
   loading: boolean
+  loadingEarlier?: boolean
+  hasEarlier?: boolean
   /** 本轮执行中的步骤；不在执行时为 null */
   liveSteps: TurnStep[] | null
 }>()
@@ -170,6 +174,13 @@ async function copyMessage(message: ChatMessageItem): Promise<void> {
   min-height: 200px;
   color: var(--g2-text-secondary);
   font-size: 14px;
+}
+
+.message-edge {
+  padding: 8px 16px 16px;
+  color: var(--g2-text-secondary);
+  font-size: 12px;
+  text-align: center;
 }
 
 /* 整行占满右侧宽度，便于用户消息 hover 出复制 */

@@ -78,7 +78,7 @@
               <span>{{ $t('CS_CHAT_LIST_EMPTY', '暂无历史对话') }}</span>
             </div>
 
-            <nav v-else class="list-nav" @scroll="closeMenu">
+            <nav v-else class="list-nav" @scroll="onListScroll">
               <div
                 v-for="item in conversations"
                 :key="item.conversationId"
@@ -112,6 +112,8 @@
                   </button>
                 </div>
               </div>
+              <div v-if="loadingMore" class="list-status">{{ $t('CS_CHAT_LIST_LOADING_MORE', '加载更多…') }}</div>
+              <div v-else-if="!hasMore" class="list-status">{{ $t('CS_CHAT_LIST_NO_MORE', '没有更多会话') }}</div>
             </nav>
           </div>
         </div>
@@ -172,6 +174,8 @@ const props = defineProps<{
   activeConversationId: string | null
   activeNavKey: string | null
   loading: boolean
+  loadingMore?: boolean
+  hasMore?: boolean
   streaming: boolean
   collapsed?: boolean
   /** 刚生成标题的会话：标题以打字机效果出现一次 */
@@ -186,6 +190,7 @@ const emit = defineEmits<{
   newChat: []
   select: [conversationId: string]
   delete: [conversationId: string]
+  loadMore: []
   collapse: []
   expand: []
 }>()
@@ -197,6 +202,15 @@ const menuStyle = ref<CSSProperties | null>(null)
 function closeMenu(): void {
   openMenuId.value = null
   menuStyle.value = null
+}
+
+function onListScroll(event: Event): void {
+  closeMenu()
+  if (props.loadingMore || props.hasMore === false) return
+  const el = event.currentTarget as HTMLElement
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 48) {
+    emit('loadMore')
+  }
 }
 
 function toggleMenu(conversationId: string, event: MouseEvent): void {

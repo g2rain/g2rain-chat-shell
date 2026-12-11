@@ -44,8 +44,10 @@ export interface TurnStep {
 }
 
 export interface TurnEvent {
-  type: 'PROGRESS' | 'TITLE' | 'RESULT'
+  type: 'PROGRESS' | 'TITLE' | 'RESULT' | 'GONE'
   conversationId: string
+  /** Redis Stream entry id；断线续传用；追加失败时可空 */
+  eventId?: string
   traceId?: string
   /** 执行步骤；仅 PROGRESS */
   step?: TurnStep
@@ -60,6 +62,18 @@ export interface TurnEvent {
   /** 失败时的业务错误码；仅 RESULT 且 FAILED */
   errorCode?: string
   attachments?: ReplyAttachment[]
+}
+
+/** 会话列表下一页游标：上一批最后一条的 lastMessageTime 原串 + 行主键 */
+export interface ConversationCursor {
+  beforeTime: string
+  beforeId: number
+}
+
+/** 消息列表向上翻页游标：当前最早一条的 createdAtMs + 行主键 */
+export interface MessageCursor {
+  beforeMs: number
+  beforeId: number
 }
 
 export interface TurnRequest {

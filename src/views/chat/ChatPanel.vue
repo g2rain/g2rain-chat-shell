@@ -36,6 +36,8 @@
         <MessageList
           :messages="messages"
           :loading="loadingMessages"
+          :loading-earlier="loadingEarlier"
+          :has-earlier="hasEarlier"
           v-model:live-expanded="liveExpanded"
           :live-steps="liveSteps"
         />
@@ -87,6 +89,8 @@ const SPACER_GAP = 16
 const props = defineProps<{
   messages: ChatMessageItem[]
   loadingMessages: boolean
+  loadingEarlier?: boolean
+  hasEarlier?: boolean
   /** 本轮执行中的步骤；不在执行时为 null */
   liveSteps: TurnStep[] | null
   pendingActions: PendingTurnActions | null
@@ -109,11 +113,14 @@ const emit = defineEmits<{
   send: [text: string]
   action: [action: ResumeAction, userInput?: string]
   retry: []
+  loadEarlier: []
 }>()
 
 const scrollRef = ref<HTMLElement | null>(null)
 const dockRef = ref<HTMLElement | null>(null)
 const showJumpBottom = ref(false)
+/** 向上加载更早消息前记下滚动高度，插入后抵消跳动 */
+let pendingScrollPreserve: { height: number; top: number } | null = null
 
 /** 浮动输入区的实际高度；未测得前为 null，留白用样式里的默认值 */
 const dockHeight = ref<number | null>(null)
@@ -153,6 +160,10 @@ function onScroll(): void {
   const el = scrollRef.value
   if (!el) return
   showJumpBottom.value = !isNearBottom(el)
+  if (el.scrollTop < 48 && props.hasEarlier && !props.loadingEarlier && !props.loadingMessages) {
+    pendingScrollPreserve = { height: el.scrollHeight, top: el.scrollTop }
+    emit('loadEarlier')
+  }
 }
 
 async function scrollToBottom(): Promise<void> {
@@ -183,10 +194,31 @@ watch(dockRef, (el, _, onCleanup) => {
 })
 
 watch(
-  () => [props.messages.length, props.liveSteps?.length, props.loadingMessages, isEmpty.value] as const,
-  async () => {
+  () =>
+    [props.messages.length, props.liveSteps?.length, props.loadingMessages, props.loadingEarlier, isEmpty.value] as const,
+  async (curr, prev) => {
     if (isEmpty.value) return
     const el = scrollRef.value
+    const prevLen = prev?.[0]
+    const currLen = curr[0]
+    const wasLoadingEarlier = prev?.[3]
+    const loadingEarlier = curr[3]
+    // 更早消息插入后按高度差还原可视位置，避免跳动
+    if (pendingScrollPreserve && el && currLen > (prevLen ?? 0)) {
+      await nextTick()
+      const preserve = pendingScrollPreserve
+      pendingScrollPreserve = null
+      if (preserve) {
+        el.scrollTop = el.scrollHeight - preserve.height + preserve.top
+        showJumpBottom.value = !isNearBottom(el)
+      }
+      return
+    }
+    // 本批为空或失败：条数不变，加载结束后丢掉锚点
+    if (pendingScrollPreserve && wasLoadingEarlier && !loadingEarlier) {
+      pendingScrollPreserve = null
+    }
+    if (pendingScrollPreserve) return
     if (!el || isNearBottom(el) || props.liveSteps) {
       await scrollToBottom()
     } else {

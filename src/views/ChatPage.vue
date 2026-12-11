@@ -5,6 +5,8 @@
       :active-conversation-id="activeConversationId"
       :active-nav-key="activeNavKey"
       :loading="loadingConversations"
+      :loading-more="loadingMoreConversations"
+      :has-more="conversationsHasMore"
       :streaming="streaming"
       :collapsed="!compact && sidebarCollapsed"
       :drawer="compact"
@@ -13,6 +15,7 @@
       @new-chat="startNewChat"
       @select="selectConversation"
       @delete="deleteConversation"
+      @load-more="loadMoreConversations"
       @collapse="compact ? (drawerOpen = false) : (sidebarCollapsed = true)"
       @expand="sidebarCollapsed = false"
     />
@@ -46,6 +49,8 @@
       <ChatPanel
         :messages="messages"
         :loading-messages="loadingMessages"
+        :loading-earlier="loadingEarlierMessages"
+        :has-earlier="messagesHasEarlier"
         v-model:live-expanded="liveExpanded"
         :live-steps="liveSteps"
         :pending-actions="pendingActions"
@@ -61,6 +66,7 @@
         @send="sendUserInput"
         @action="sendAction"
         @retry="retryLast"
+        @load-earlier="loadEarlierMessages"
       />
     </div>
   </div>
@@ -69,6 +75,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import { G2rainHttpError } from '@g2rain/http'
 import { t } from '../platform/i18n'
 import { Generator } from '../shared/id'
 import { useSessionStore } from '../platform/stores/session.store'
@@ -83,6 +90,7 @@ import type {
   ChatConversation,
   ChatMessageItem,
   ChatPromptTemplate,
+  MessageCursor,
   ModelProfileItem,
   PendingTurnActions,
   ResumeAction,
@@ -92,6 +100,11 @@ import type {
 } from './chat/type'
 import ConversationList from './chat/ConversationList.vue'
 import ChatPanel from './chat/ChatPanel.vue'
+
+/** 发送中断线后续传：最多 6 次，间隔 1s、2s、4s…上限 30s */
+const RESUME_MAX_ATTEMPTS = 6
+const RESUME_BASE_DELAY_MS = 1000
+const RESUME_MAX_DELAY_MS = 30_000
 
 const sessionStore = useSessionStore()
 const { user } = storeToRefs(sessionStore)
@@ -117,7 +130,13 @@ const activeTitle = computed(
 const documentTitle = useDocumentTitle(activeTitle)
 const messages = ref<ChatMessageItem[]>([])
 const loadingConversations = ref(false)
+const loadingMoreConversations = ref(false)
+const conversationsHasMore = ref(true)
 const loadingMessages = ref(false)
+const loadingEarlierMessages = ref(false)
+const messagesHasEarlier = ref(false)
+/** 向上翻页游标：当前批次最早一条的排序键 */
+let messageCursor: MessageCursor | null = null
 const streaming = ref(false)
 /** 本轮执行中的步骤；不在执行时为 null */
 const liveSteps = ref<TurnStep[] | null>(null)
@@ -134,6 +153,39 @@ const models = ref<ModelProfileItem[]>([])
 const promptTemplates = ref<ChatPromptTemplate[]>([])
 
 let abortController: AbortController | null = null
+
+function resumeDelayMs(attempt: number): number {
+  return Math.min(RESUME_BASE_DELAY_MS * 2 ** attempt, RESUME_MAX_DELAY_MS)
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
+    const timer = setTimeout(() => resolve(), ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function rememberEventMeta(
+  event: TurnEvent,
+  state: { conversationId: string | null; lastEventId: string | undefined },
+): void {
+  if (event.conversationId) state.conversationId = event.conversationId
+  if (event.eventId) state.lastEventId = event.eventId
+}
+
+function messageCursorFromRows(rows: { id?: number; createdAtMs?: number }[]): MessageCursor | null {
+  const first = rows[0]
+  if (first?.id == null || first.createdAtMs == null) return null
+  return { beforeMs: first.createdAtMs, beforeId: first.id }
+}
 
 function toErrorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
@@ -160,12 +212,46 @@ function withComposerSelection(req: TurnRequest): TurnRequest {
 async function loadConversations(): Promise<void> {
   loadingConversations.value = true
   errorMessage.value = null
+  conversationsHasMore.value = true
   try {
     conversations.value = await ChatApi.listConversations()
+    if (conversations.value.length === 0) conversationsHasMore.value = false
   } catch (error) {
     errorMessage.value = toErrorMessage(error, t('CS_CHAT_ERR_LIST', '加载会话列表失败'))
   } finally {
     loadingConversations.value = false
+  }
+}
+
+async function loadMoreConversations(): Promise<void> {
+  if (loadingConversations.value || loadingMoreConversations.value || !conversationsHasMore.value) return
+  const last = conversations.value[conversations.value.length - 1]
+  // beforeTime 原样回传 lastMessageTime 字符串，不做时间转换
+  if (!last?.lastMessageTime || last.id == null) {
+    conversationsHasMore.value = false
+    return
+  }
+  loadingMoreConversations.value = true
+  try {
+    const more = await ChatApi.listConversations({
+      beforeTime: last.lastMessageTime,
+      beforeId: last.id,
+    })
+    if (more.length === 0) {
+      conversationsHasMore.value = false
+      return
+    }
+    const seen = new Set(conversations.value.map((item) => item.conversationId))
+    const appended = more.filter((item) => !seen.has(item.conversationId))
+    if (appended.length === 0) {
+      conversationsHasMore.value = false
+      return
+    }
+    conversations.value = [...conversations.value, ...appended]
+  } catch (error) {
+    errorMessage.value = toErrorMessage(error, t('CS_CHAT_ERR_LIST', '加载会话列表失败'))
+  } finally {
+    loadingMoreConversations.value = false
   }
 }
 
@@ -187,19 +273,60 @@ async function selectConversation(conversationId: string): Promise<void> {
   activeConversationId.value = conversationId
   clearTurnUi()
   await loadMessages(conversationId)
+  await probeActiveTurn(conversationId)
 }
 
 async function loadMessages(conversationId: string): Promise<void> {
   loadingMessages.value = true
   errorMessage.value = null
+  messageCursor = null
+  messagesHasEarlier.value = false
   try {
     const rows = await ChatApi.listMessages(conversationId)
     messages.value = historyToChatItems(rows)
+    messageCursor = messageCursorFromRows(rows)
+    messagesHasEarlier.value = rows.length > 0
   } catch (error) {
     errorMessage.value = toErrorMessage(error, t('CS_CHAT_ERR_HISTORY', '加载历史消息失败'))
     messages.value = []
+    messageCursor = null
+    messagesHasEarlier.value = false
   } finally {
     loadingMessages.value = false
+  }
+}
+
+async function loadEarlierMessages(): Promise<void> {
+  const conversationId = activeConversationId.value
+  if (
+    !conversationId
+    || loadingMessages.value
+    || loadingEarlierMessages.value
+    || !messagesHasEarlier.value
+    || !messageCursor
+  ) {
+    return
+  }
+  loadingEarlierMessages.value = true
+  try {
+    const rows = await ChatApi.listMessages(conversationId, messageCursor)
+    if (rows.length === 0) {
+      messagesHasEarlier.value = false
+      return
+    }
+    messageCursor = messageCursorFromRows(rows)
+    const earlier = historyToChatItems(rows)
+    const seen = new Set(messages.value.map((item) => item.id))
+    const prepended = earlier.filter((item) => !seen.has(item.id))
+    if (prepended.length === 0) {
+      messagesHasEarlier.value = false
+      return
+    }
+    messages.value = [...prepended, ...messages.value]
+  } catch (error) {
+    errorMessage.value = toErrorMessage(error, t('CS_CHAT_ERR_HISTORY', '加载历史消息失败'))
+  } finally {
+    loadingEarlierMessages.value = false
   }
 }
 
@@ -209,6 +336,8 @@ function startNewChat(): void {
   activeNavKey.value = 'new'
   activeConversationId.value = null
   messages.value = []
+  messageCursor = null
+  messagesHasEarlier.value = false
   clearTurnUi({ clearError: true })
 }
 
@@ -262,6 +391,125 @@ function appendMessage(role: 'USER' | 'AGENT', content: string, extra?: Partial<
   })
 }
 
+function applyProgress(event: TurnEvent): void {
+  if (event.step) {
+    liveSteps.value = mergeStep(liveSteps.value ?? [], event.step)
+  }
+  if (event.conversationId && !activeConversationId.value) {
+    activeConversationId.value = event.conversationId
+  }
+}
+
+function applyResult(event: TurnEvent, startedAt: number, fallbackTraceId?: string): void {
+  const steps = liveSteps.value ?? []
+  liveSteps.value = null
+  if (event.conversationId) {
+    activeConversationId.value = event.conversationId
+  }
+  if (event.text) {
+    // 优先服务端时间与耗时（与入库一致），缺失时用本地兜底；执行过程定格到这条回复上
+    appendMessage('AGENT', event.text, {
+      createdAtMs: event.createdAtMs,
+      elapsedMs: event.elapsedMs ?? Date.now() - startedAt,
+      progress: steps.length ? steps : undefined,
+      traceId: event.traceId ?? fallbackTraceId,
+      failed: event.status === 'FAILED',
+      progressExpanded: liveExpanded.value,
+      attachments: event.attachments,
+    })
+  }
+  pendingActions.value =
+    event.status === 'WAITING' && event.actions?.length
+      ? { actions: event.actions, suggestions: event.suggestions ?? [] }
+      : null
+}
+
+/** 发送中断线：按退避调续传；RESULT 正常收口，GONE / 用尽则重载消息 */
+async function resumeAfterDisconnect(
+  conversationId: string,
+  lastEventId: string | undefined,
+  startedAt: number,
+  signal: AbortSignal,
+): Promise<'RESULT' | 'GONE' | 'EXHAUSTED'> {
+  for (let attempt = 0; attempt < RESUME_MAX_ATTEMPTS; attempt++) {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+    await sleep(resumeDelayMs(attempt), signal)
+    try {
+      const terminal = await ChatApi.resumeTurn(
+        conversationId,
+        lastEventId,
+        (event) => {
+          if (event.eventId) lastEventId = event.eventId
+          applyProgress(event)
+        },
+        (event) => {
+          if (event.eventId) lastEventId = event.eventId
+          applyTitle(event)
+        },
+        (event) => {
+          if (event.eventId) lastEventId = event.eventId
+          applyResult(event, startedAt)
+        },
+        () => undefined,
+        signal,
+      )
+      return terminal
+    } catch (error) {
+      if (signal.aborted) throw error
+      // 失败则继续退避；循环结束后返回 EXHAUSTED
+    }
+  }
+  return 'EXHAUSTED'
+}
+
+/** 打开或刷新会话：加载消息后试一次续传（不带 lastEventId）；GONE / 失败不改界面 */
+async function probeActiveTurn(conversationId: string): Promise<void> {
+  if (streaming.value) return
+  abortController?.abort()
+  const controller = new AbortController()
+  abortController = controller
+  let startedAt = 0
+  let activated = false
+
+  const ensureLiveUi = (): void => {
+    if (activated) return
+    activated = true
+    streaming.value = true
+    liveSteps.value = []
+    liveExpanded.value = false
+    startedAt = Date.now()
+  }
+
+  try {
+    const terminal = await ChatApi.resumeTurn(
+      conversationId,
+      undefined,
+      (event) => {
+        ensureLiveUi()
+        applyProgress(event)
+      },
+      (event) => {
+        ensureLiveUi()
+        applyTitle(event)
+      },
+      (event) => {
+        ensureLiveUi()
+        applyResult(event, startedAt)
+      },
+      () => undefined,
+      controller.signal,
+    )
+    if (terminal === 'RESULT') {
+      touchConversation(conversationId)
+    }
+  } catch {
+    // GONE 已在上方忽略；请求失败不改界面
+  } finally {
+    if (activated) streaming.value = false
+    if (abortController === controller) abortController = null
+  }
+}
+
 async function submitTurn(req: TurnRequest, optimisticUserText?: string): Promise<void> {
   if (streaming.value) return
 
@@ -280,42 +528,26 @@ async function submitTurn(req: TurnRequest, optimisticUserText?: string): Promis
   const controller = new AbortController()
   abortController = controller
   const traceId = Generator.random()
+  const meta = {
+    conversationId: req.conversationId ?? activeConversationId.value ?? null as string | null,
+    lastEventId: undefined as string | undefined,
+  }
 
   try {
     await ChatApi.sendTurn(
       req,
       traceId,
       (event) => {
-        if (event.step) {
-          liveSteps.value = mergeStep(liveSteps.value ?? [], event.step)
-        }
-        if (event.conversationId && !activeConversationId.value) {
-          activeConversationId.value = event.conversationId
-        }
+        rememberEventMeta(event, meta)
+        applyProgress(event)
       },
-      applyTitle,
       (event) => {
-        const steps = liveSteps.value ?? []
-        liveSteps.value = null
-        if (event.conversationId) {
-          activeConversationId.value = event.conversationId
-        }
-        if (event.text) {
-          // 优先服务端时间与耗时（与入库一致），缺失时用本地兜底；执行过程定格到这条回复上
-          appendMessage('AGENT', event.text, {
-            createdAtMs: event.createdAtMs,
-            elapsedMs: event.elapsedMs ?? Date.now() - startedAt,
-            progress: steps.length ? steps : undefined,
-            traceId: event.traceId ?? traceId,
-            failed: event.status === 'FAILED',
-            progressExpanded: liveExpanded.value,
-            attachments: event.attachments,
-          })
-        }
-        pendingActions.value =
-          event.status === 'WAITING' && event.actions?.length
-            ? { actions: event.actions, suggestions: event.suggestions ?? [] }
-            : null
+        rememberEventMeta(event, meta)
+        applyTitle(event)
+      },
+      (event) => {
+        rememberEventMeta(event, meta)
+        applyResult(event, startedAt, traceId)
       },
       controller.signal,
     )
@@ -325,10 +557,29 @@ async function submitTurn(req: TurnRequest, optimisticUserText?: string): Promis
     if (controller.signal.aborted) {
       return
     }
-    errorMessage.value = toErrorMessage(error, t('CS_CHAT_ERR_SEND', '发送失败'))
-    if (activeConversationId.value) {
-      void loadMessages(activeConversationId.value)
+    // 新会话尚无 conversationId，或后端业务/登录/客户端错误：显示错误，不续传
+    const nonNetworkHttp =
+      error instanceof G2rainHttpError && error.source !== 'network'
+    if (!meta.conversationId || nonNetworkHttp) {
+      errorMessage.value = toErrorMessage(error, t('CS_CHAT_ERR_SEND', '发送失败'))
+      return
     }
+    // 网络错误，或流在 RESULT 前结束：退避续传
+    try {
+      const terminal = await resumeAfterDisconnect(
+        meta.conversationId,
+        meta.lastEventId,
+        startedAt,
+        controller.signal,
+      )
+      if (terminal === 'RESULT') {
+        touchConversation(meta.conversationId)
+        return
+      }
+    } catch {
+      if (controller.signal.aborted) return
+    }
+    await loadMessages(meta.conversationId)
   } finally {
     streaming.value = false
     liveSteps.value = null
