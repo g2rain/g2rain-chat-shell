@@ -15,7 +15,8 @@ export type ToolKind =
   | 'ANALYZE'
   | 'REPORT'
   | 'BUSINESS'
-export type ReplyAttachmentType = 'REPORT' | 'TABLE'
+export type ReplyAttachmentType = 'REPORT' | 'TABLE' | 'IMAGE' | 'VIDEO'
+export type AttachmentStatus = 'GENERATING' | 'READY' | 'FAILED'
 
 /** 表格附件正文。rows 可能只是前若干行，total 为真实行数 */
 export interface TableAttachmentContent {
@@ -24,7 +25,17 @@ export interface TableAttachmentContent {
   total: number
 }
 
-export interface ReplyAttachment { type: ReplyAttachmentType; title: string; content: string }
+export interface ReplyAttachment {
+  type: ReplyAttachmentType
+  title: string
+  content: string
+  /** 文件库 ID；图片 / 视频可空（生成中） */
+  fileId?: number | null
+  /** 异步生成记录 ID */
+  generationId?: number | null
+  /** 生成状态；读出时按 generationId 回填 */
+  status?: AttachmentStatus | null
+}
 /** WARN：已完成，但附带须让用户知道的警告（detail 为警告说明） */
 export type StepStatus = 'RUNNING' | 'DONE' | 'WARN' | 'FAILED'
 
@@ -86,6 +97,8 @@ export interface TurnRequest {
   action?: ResumeAction
   /** 用户时区（IANA 名），可空 */
   timeZone?: string
+  /** 本轮用户上传的文件 ID（图片 / 视频） */
+  fileIds?: number[]
 }
 
 /** 对应 studio `/agent_profile/options`（仅 id + 名称） */
@@ -154,4 +167,62 @@ export interface ChatMessageItem {
 export interface PendingTurnActions {
   actions: ResumeAction[]
   suggestions: string[]
+}
+
+/** 输入框发送载荷：正文可空（仅附件时），fileIds 为已上传完成的文件 */
+export interface ChatSendPayload {
+  text: string
+  fileIds: number[]
+  attachments: ReplyAttachment[]
+}
+
+/** 定时任务 */
+export type ScheduleTaskStatus = 'ACTIVE' | 'PAUSED' | 'ENDED'
+export type ScheduleRunStatus = 'RUNNING' | 'DONE' | 'WAITING' | 'FAILED' | 'SKIPPED'
+
+export interface ScheduleTaskItem {
+  id: number
+  agentId: number
+  taskName: string
+  prompt: string
+  scheduleType: 'ONCE' | 'CRON'
+  cronExpr?: string | null
+  runAt?: string | null
+  status: ScheduleTaskStatus
+  pauseReason?: string | null
+  nextFireAt?: string | null
+  lastFireAt?: string | null
+  runCount?: number | null
+  timeZone?: string | null
+}
+
+export interface ScheduleTaskForm {
+  agentId: number
+  taskName: string
+  prompt: string
+  scheduleType: 'ONCE' | 'CRON'
+  cronExpr?: string
+  runAt?: string
+  timeZone: string
+}
+
+export interface ScheduleRunItem {
+  id: number
+  taskId: number
+  fireAt?: string | null
+  status: ScheduleRunStatus
+  conversationId?: string | null
+  traceId?: string | null
+  startedAt?: string | null
+  endedAt?: string | null
+  errorCode?: string | null
+  skipReason?: string | null
+  readFlag?: number | null
+}
+
+export interface FileObjectItem {
+  id: number
+  name: string
+  contentType: string
+  size: number
 }

@@ -1,48 +1,52 @@
 <template>
-  <section v-if="reports.length || tables.length" class="attachments">
-    <article v-for="(attachment, index) in reports" :key="index" class="attachment">
-      <header class="attachment__header">
-        <strong>{{ attachment.title }}</strong>
-        <button type="button" @click="toggle(index)">
-          {{ expanded.has(index) ? $t('CS_CHAT_ATTACHMENT_COLLAPSE', '收起') : $t('CS_CHAT_ATTACHMENT_EXPAND', '展开') }}
-        </button>
-      </header>
-      <div v-if="expanded.has(index)" class="attachment__body markdown">
-        <template v-for="(block, blockIndex) in blocks(attachment.content)" :key="blockIndex">
-          <div v-if="block.kind === 'markdown'" class="attachment__section" v-html="sanitizeHtml(block.html)" />
-          <ReplyChart v-else :raw="block.raw" />
-        </template>
-      </div>
-    </article>
-    <article v-for="(item, index) in tables" :key="'table-' + index" class="attachment">
-      <header class="attachment__header">
-        <strong>{{ item.attachment.title }}</strong>
-      </header>
-      <pre v-if="!item.table" class="attachment__raw">{{ item.attachment.content }}</pre>
-      <div v-else class="attachment__table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th v-for="column in item.table.columns" :key="column">{{ column }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="(row, rowIndex) in item.table.rows" :key="rowIndex">
-              <td v-for="(cell, cellIndex) in row" :key="cellIndex">{{ cellText(cell) }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p v-if="item.table.total > item.table.rows.length" class="attachment__note">
-          {{ $t('CS_CHAT_ATTACHMENT_TABLE_OMITTED', { total: item.table.total, shown: item.table.rows.length }, '共 {total} 行，显示前 {shown} 行') }}
-        </p>
-      </div>
-    </article>
-  </section>
+  <div v-if="hasAny" class="reply-attachments">
+    <MediaAttachments :attachments="attachments" />
+    <section v-if="reports.length || tables.length" class="attachments">
+      <article v-for="(attachment, index) in reports" :key="index" class="attachment">
+        <header class="attachment__header">
+          <strong>{{ attachment.title }}</strong>
+          <button type="button" @click="toggle(index)">
+            {{ expanded.has(index) ? $t('CS_CHAT_ATTACHMENT_COLLAPSE', '收起') : $t('CS_CHAT_ATTACHMENT_EXPAND', '展开') }}
+          </button>
+        </header>
+        <div v-if="expanded.has(index)" class="attachment__body markdown">
+          <template v-for="(block, blockIndex) in blocks(attachment.content)" :key="blockIndex">
+            <div v-if="block.kind === 'markdown'" class="attachment__section" v-html="sanitizeHtml(block.html)" />
+            <ReplyChart v-else :raw="block.raw" />
+          </template>
+        </div>
+      </article>
+      <article v-for="(item, index) in tables" :key="'table-' + index" class="attachment">
+        <header class="attachment__header">
+          <strong>{{ item.attachment.title }}</strong>
+        </header>
+        <pre v-if="!item.table" class="attachment__raw">{{ item.attachment.content }}</pre>
+        <div v-else class="attachment__table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th v-for="column in item.table.columns" :key="column">{{ column }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, rowIndex) in item.table.rows" :key="rowIndex">
+                <td v-for="(cell, cellIndex) in row" :key="cellIndex">{{ cellText(cell) }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p v-if="item.table.total > item.table.rows.length" class="attachment__note">
+            {{ $t('CS_CHAT_ATTACHMENT_TABLE_OMITTED', { total: item.table.total, shown: item.table.rows.length }, '共 {total} 行，显示前 {shown} 行') }}
+          </p>
+        </div>
+      </article>
+    </section>
+  </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type MarkdownIt from 'markdown-it'
+import MediaAttachments from './MediaAttachments.vue'
 import ReplyChart from './ReplyChart.vue'
 import { createMarkdown, sanitizeHtml } from './markdown'
 import type { ReplyAttachment, TableAttachmentContent } from './type'
@@ -51,6 +55,10 @@ const props = defineProps<{ attachments?: ReplyAttachment[] }>()
 const reports = computed(() => props.attachments?.filter((item) => item.type === 'REPORT') ?? [])
 const tables = computed(() => (props.attachments?.filter((item) => item.type === 'TABLE') ?? [])
   .map((attachment) => ({ attachment, table: tableOf(attachment) })))
+const hasMedia = computed(
+  () => !!props.attachments?.some((item) => item.type === 'IMAGE' || item.type === 'VIDEO'),
+)
+const hasAny = computed(() => hasMedia.value || reports.value.length > 0 || tables.value.length > 0)
 
 function tableOf(attachment: ReplyAttachment): TableAttachmentContent | null {
   try {
@@ -103,6 +111,11 @@ function toggle(index: number): void {
 </script>
 
 <style scoped>
+.reply-attachments {
+  display: grid;
+  gap: 0;
+}
+
 .attachments {
   display: grid;
   gap: 10px;

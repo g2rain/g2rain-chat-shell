@@ -26,6 +26,18 @@
         >
           <ComposeIcon />
         </button>
+        <button
+          v-permission="'chat:schedule'"
+          type="button"
+          class="icon-btn badge-wrap"
+          :disabled="streaming"
+          :title="$t('CS_SCH_TITLE', '定时任务')"
+          :aria-label="$t('CS_SCH_TITLE', '定时任务')"
+          @click="onOpenSchedule"
+        >
+          <ScheduleIcon />
+          <span v-if="unreadCount > 0" class="rail-badge">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
+        </button>
         <SidebarAccount collapsed />
       </div>
     </template>
@@ -55,6 +67,18 @@
           >
             <ComposeIcon />
             <span>{{ $t('CS_CHAT_NEW', '新对话') }}</span>
+          </button>
+          <button
+            v-permission="'chat:schedule'"
+            type="button"
+            class="nav-item"
+            :class="{ active: activeNavKey === 'schedule' }"
+            :disabled="streaming"
+            @click="onOpenSchedule"
+          >
+            <ScheduleIcon />
+            <span>{{ $t('CS_SCH_TITLE', '定时任务') }}</span>
+            <span v-if="unreadCount > 0" class="nav-badge">{{ unreadCount > 99 ? '99+' : unreadCount }}</span>
           </button>
         </div>
 
@@ -154,8 +178,9 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, type CSSProperties } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, type CSSProperties } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { usePermission } from '@g2rain/platform/permission/vue'
 import { t } from '../../platform/i18n'
 import logoHeader from '@/assets/brand/logo-header.png'
 import SidebarAccount from '../../shell/layout/SidebarAccount.vue'
@@ -165,6 +190,7 @@ import ComposeIcon from './icons/ComposeIcon.vue'
 import CopyIcon from './icons/CopyIcon.vue'
 import EmptyHistoryIcon from './icons/EmptyHistoryIcon.vue'
 import MoreIcon from './icons/MoreIcon.vue'
+import ScheduleIcon from './icons/ScheduleIcon.vue'
 import SidebarIcon from './icons/SidebarIcon.vue'
 import TrashIcon from './icons/TrashIcon.vue'
 import TypewriterText from './TypewriterText.vue'
@@ -184,6 +210,8 @@ const props = defineProps<{
   drawer?: boolean
   /** 抽屉是否打开；仅 drawer 时有效 */
   open?: boolean
+  /** 定时任务未读数 */
+  unreadCount?: number
 }>()
 
 const emit = defineEmits<{
@@ -193,7 +221,16 @@ const emit = defineEmits<{
   loadMore: []
   collapse: []
   expand: []
+  openSchedule: []
 }>()
+
+const permission = usePermission()
+const unreadCount = computed(() => props.unreadCount ?? 0)
+
+function onOpenSchedule(): void {
+  if (permission.getPageElementStatus('chat:schedule') !== 'ENABLED') return
+  emit('openSchedule')
+}
 
 const recentExpanded = ref(true)
 const openMenuId = ref<string | null>(null)
@@ -454,6 +491,39 @@ onBeforeUnmount(() => {
 .nav-item:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.nav-badge,
+.rail-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--g2-color-danger, #f56c6c);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.nav-badge {
+  margin-left: auto;
+}
+
+.badge-wrap {
+  position: relative;
+}
+
+.rail-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  font-size: 10px;
 }
 
 .section-header {

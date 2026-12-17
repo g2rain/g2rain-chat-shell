@@ -1,16 +1,35 @@
 import { getHttpClient } from '../../runtime/http'
 import type { PageData } from '../../platform/types/api.type'
+import { DIRECT_UPLOAD_MAX_BYTES } from './constants'
 import type {
   AgentProfileItem,
   ChatPromptTemplate,
   ChatConversation,
   ChatMessageRecord,
   ConversationCursor,
+  FileObjectItem,
   MessageCursor,
   ModelProfileItem,
+  ReplyAttachment,
+  ScheduleRunItem,
+  ScheduleTaskForm,
+  ScheduleTaskItem,
   TurnEvent,
   TurnRequest,
 } from './type'
+
+const MULTIPART_HEADERS = { 'Content-Type': 'multipart/form-data' }
+const PART_RETRIES = 2
+
+interface FileUploadInit {
+  uploadToken: string
+  partSize: number
+}
+
+interface FilePart {
+  partNumber: number
+  size: number
+}
 
 /** PROGRESS / TITLE / RESULT 分发；GONE 交给可选回调。返回是否已到终态。 */
 function dispatchTurnEvent(
@@ -163,5 +182,177 @@ export class ChatApi {
     )
     if (terminal) return terminal
     throw new Error('stream closed before RESULT')
+  }
+
+  /** 刷新某条消息的附件（生成中轮询） */
+  static async listMessageAttachments(messageId: string): Promise<ReplyAttachment[]> {
+    const http = getHttpClient()
+    const res = await http.client.get<ReplyAttachment[]>('/harness/chat/message/attachments', {
+      messageId,
+    })
+    return res.data ?? []
+  }
+
+  // —— 定时任务 ——
+
+  static async listMyScheduleTasks(): Promise<ScheduleTaskItem[]> {
+    const http = getHttpClient()
+    const res = await http.client.get<ScheduleTaskItem[]>('/harness/schedule_task/mine')
+    return res.data ?? []
+  }
+
+  static async createScheduleTask(form: ScheduleTaskForm): Promise<number> {
+    const http = getHttpClient()
+    const res = await http.client.post<number>('/harness/schedule_task/create', form)
+    return res.data
+  }
+
+  static async updateScheduleTask(id: number, form: ScheduleTaskForm): Promise<number> {
+    const http = getHttpClient()
+    const res = await http.client.post<number>(`/harness/schedule_task/${id}/update`, form)
+    return res.data
+  }
+
+  static async pauseScheduleTask(id: number): Promise<void> {
+    const http = getHttpClient()
+    await http.client.post(`/harness/schedule_task/${id}/pause`)
+  }
+
+  static async resumeScheduleTask(id: number): Promise<void> {
+    const http = getHttpClient()
+    await http.client.post(`/harness/schedule_task/${id}/resume`)
+  }
+
+  static async runScheduleTaskNow(id: number): Promise<void> {
+    const http = getHttpClient()
+    await http.client.post(`/harness/schedule_task/${id}/run_now`)
+  }
+
+  static async deleteScheduleTask(id: number): Promise<void> {
+    const http = getHttpClient()
+    await http.client.delete(`/harness/schedule_task/${id}`)
+  }
+
+  static async listScheduleRuns(
+    taskId: number,
+    pageNum: number,
+    pageSize: number,
+  ): Promise<PageData<ScheduleRunItem>> {
+    const http = getHttpClient()
+    const res = await http.client.get<PageData<ScheduleRunItem>>('/harness/schedule_run/mine', {
+      pageNum,
+      pageSize,
+      'query.taskId': taskId,
+    })
+    return res.data ?? { pageNum, pageSize, total: 0, totalPages: 0, records: [] }
+  }
+
+  static async listUnreadScheduleRuns(): Promise<ScheduleRunItem[]> {
+    const http = getHttpClient()
+    const res = await http.client.get<ScheduleRunItem[]>('/harness/schedule_run/unread')
+    return res.data ?? []
+  }
+
+  static async markScheduleRunRead(id: number): Promise<void> {
+    const http = getHttpClient()
+    await http.client.post(`/harness/schedule_run/${id}/read`)
+  }
+
+  // —— 文件上传 / 授权链接 ——
+
+  /** 工作区上传：小文件直传，大文件分片；不传 storageId */
+  static async uploadWorkspaceFile(
+    file: File,
+    onProgress?: (percent: number) => void,
+  ): Promise<FileObjectItem> {
+    if (file.size <= DIRECT_UPLOAD_MAX_BYTES) {
+      return ChatApi.uploadDirect(file, onProgress)
+    }
+    return ChatApi.uploadMultipart(file, onProgress)
+  }
+
+  static async createFileLink(fileId: number): Promise<string> {
+    const http = getHttpClient()
+    const res = await http.client.post<string>(`/basis/file_object/${fileId}/link`)
+    return res.data
+  }
+
+  private static async uploadDirect(
+    file: File,
+    onProgress?: (percent: number) => void,
+  ): Promise<FileObjectItem> {
+    const http = getHttpClient()
+    const form = new FormData()
+    form.append('file', file)
+    form.append('source', 'UPLOAD')
+    onProgress?.(0)
+    const res = await http.client.post<FileObjectItem>('/basis/file_object/upload', form, {
+      headers: MULTIPART_HEADERS,
+      onUploadProgress: (event) => {
+        if (!event.total) return
+        onProgress?.(Math.min(99, Math.round((event.loaded / event.total) * 100)))
+      },
+    })
+    onProgress?.(100)
+    return res.data
+  }
+
+  private static async uploadMultipart(
+    file: File,
+    onProgress?: (percent: number) => void,
+  ): Promise<FileObjectItem> {
+    const http = getHttpClient()
+    const initRes = await http.client.post<FileUploadInit>('/basis/file_object/multipart/initiate', {
+      name: file.name,
+      size: file.size,
+    })
+    const init = initRes.data
+    try {
+      await ChatApi.uploadParts(file, init, onProgress)
+    } catch (error) {
+      await http.client
+        .post('/basis/file_object/multipart/abort', undefined, { params: { uploadToken: init.uploadToken } })
+        .catch(() => undefined)
+      throw error
+    }
+    const res = await http.client.post<FileObjectItem>('/basis/file_object/multipart/complete', {
+      uploadToken: init.uploadToken,
+      source: 'UPLOAD',
+    })
+    return res.data
+  }
+
+  private static async uploadParts(
+    file: File,
+    init: FileUploadInit,
+    onProgress?: (percent: number) => void,
+  ): Promise<void> {
+    const http = getHttpClient()
+    const total = Math.max(1, Math.ceil(file.size / init.partSize))
+    let done = new Set<number>()
+    for (let attempt = 0; attempt <= PART_RETRIES; attempt++) {
+      try {
+        for (let partNumber = 1; partNumber <= total; partNumber++) {
+          if (done.has(partNumber)) continue
+          const start = (partNumber - 1) * init.partSize
+          const form = new FormData()
+          form.append('uploadToken', init.uploadToken)
+          form.append('partNumber', String(partNumber))
+          form.append('file', file.slice(start, start + init.partSize))
+          await http.client.post('/basis/file_object/multipart/part', form, {
+            headers: MULTIPART_HEADERS,
+          })
+          done.add(partNumber)
+          onProgress?.(Math.round((done.size / total) * 100))
+        }
+        return
+      } catch (error) {
+        if (attempt === PART_RETRIES) throw error
+        const partsRes = await http.client.get<FilePart[]>('/basis/file_object/multipart/parts', {
+          uploadToken: init.uploadToken,
+        })
+        done = new Set((partsRes.data ?? []).map((part) => part.partNumber))
+      }
+    }
   }
 }

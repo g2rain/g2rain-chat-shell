@@ -20,7 +20,10 @@
               :trace-id="message.traceId"
               :default-expanded="message.progressExpanded"
             />
-            <pre v-if="message.role === 'USER'" class="message-text">{{ message.content }}</pre>
+            <template v-if="message.role === 'USER'">
+              <pre class="message-text">{{ message.content }}</pre>
+              <ReplyAttachments :attachments="message.attachments" />
+            </template>
             <template v-else>
               <div class="message-text markdown" v-html="renderMarkdown(bodyOf(message.content))" />
               <ReplyAttachments :attachments="message.attachments" />
@@ -82,7 +85,9 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
+import { ChatApi } from './api'
+import { ATTACHMENT_POLL_INTERVAL_MS } from './constants'
 import { createMarkdown, renderSafe } from './markdown'
 import type { ChatMessageItem, TurnStep } from './type'
 import { formatDuration, formatFullTime, formatMessageTime } from './messages'
@@ -91,17 +96,80 @@ import CopyIcon from './icons/CopyIcon.vue'
 import ProgressTimeline from './ProgressTimeline.vue'
 import ReplyAttachments from './ReplyAttachments.vue'
 
-defineProps<{
+const props = defineProps<{
   messages: ChatMessageItem[]
   loading: boolean
   loadingEarlier?: boolean
   hasEarlier?: boolean
   /** 本轮执行中的步骤；不在执行时为 null */
   liveSteps: TurnStep[] | null
+  /** 当前会话；离开会话时停止生成中附件轮询 */
+  conversationId?: string | null
 }>()
 
 /** 执行中的时间线是否展开；出结果时由页面带到最终回复上 */
 const liveExpanded = defineModel<boolean>('liveExpanded', { default: false })
+
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+function stopAttachmentPoll(): void {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function messagesNeedingPoll(): ChatMessageItem[] {
+  return props.messages.filter((message) =>
+    message.attachments?.some((item) => item.status === 'GENERATING'),
+  )
+}
+
+async function refreshGeneratingAttachments(): Promise<void> {
+  const targets = messagesNeedingPoll()
+  if (!targets.length) {
+    stopAttachmentPoll()
+    return
+  }
+  await Promise.all(
+    targets.map(async (message) => {
+      try {
+        const next = await ChatApi.listMessageAttachments(message.id)
+        message.attachments = next
+      } catch {
+        /* 单条失败下次再试 */
+      }
+    }),
+  )
+  if (!messagesNeedingPoll().length) stopAttachmentPoll()
+}
+
+function ensureAttachmentPoll(): void {
+  if (!props.conversationId || !messagesNeedingPoll().length) {
+    stopAttachmentPoll()
+    return
+  }
+  if (pollTimer) return
+  pollTimer = setInterval(() => {
+    void refreshGeneratingAttachments()
+  }, ATTACHMENT_POLL_INTERVAL_MS)
+}
+
+watch(
+  () => [props.conversationId, props.messages] as const,
+  () => {
+    if (!props.conversationId) {
+      stopAttachmentPoll()
+      return
+    }
+    ensureAttachmentPoll()
+  },
+  { deep: true, immediate: true },
+)
+
+onBeforeUnmount(() => {
+  stopAttachmentPoll()
+})
 
 /** AI 回复统一按 Markdown 渲染：不信任原始 HTML，只认 ``` 代码块 */
 const markdown = createMarkdown()

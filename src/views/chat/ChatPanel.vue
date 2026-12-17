@@ -16,7 +16,7 @@
           type="button"
           class="prompt-template"
           :disabled="streaming"
-          @click="emit('send', item.promptText)"
+          @click="emit('send', { text: item.promptText, fileIds: [], attachments: [] })"
         >
           {{ item.promptText }}
         </button>
@@ -26,7 +26,7 @@
         v-model:agent-id="agentId"
         v-model:model="model"
         empty-layout
-        @send="emit('send', $event)"
+        @send="onSend"
         @action="onAction"
       />
     </div>
@@ -38,6 +38,7 @@
           :loading="loadingMessages"
           :loading-earlier="loadingEarlier"
           :has-earlier="hasEarlier"
+          :conversation-id="conversationId"
           v-model:live-expanded="liveExpanded"
           :live-steps="liveSteps"
         />
@@ -59,7 +60,7 @@
           v-bind="composerBind"
           v-model:agent-id="agentId"
           v-model:model="model"
-          @send="emit('send', $event)"
+          @send="onSend"
           @action="onAction"
         />
       </div>
@@ -74,6 +75,7 @@ import type {
   AgentProfileItem,
   ChatPromptTemplate,
   ChatMessageItem,
+  ChatSendPayload,
   ModelProfileItem,
   PendingTurnActions,
   ResumeAction,
@@ -91,6 +93,7 @@ const props = defineProps<{
   loadingMessages: boolean
   loadingEarlier?: boolean
   hasEarlier?: boolean
+  conversationId?: string | null
   /** 本轮执行中的步骤；不在执行时为 null */
   liveSteps: TurnStep[] | null
   pendingActions: PendingTurnActions | null
@@ -110,7 +113,7 @@ const agentId = defineModel<number | null>('agentId', { required: true })
 const model = defineModel<string | null>('model', { required: true })
 
 const emit = defineEmits<{
-  send: [text: string]
+  send: [payload: ChatSendPayload]
   action: [action: ResumeAction, userInput?: string]
   retry: []
   loadEarlier: []
@@ -147,6 +150,10 @@ const composerBind = computed(() => ({
   agents: props.agents,
   models: props.models,
 }))
+
+function onSend(payload: ChatSendPayload): void {
+  emit('send', payload)
+}
 
 function onAction(action: ResumeAction, userInput?: string): void {
   emit('action', action, userInput)

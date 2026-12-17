@@ -12,12 +12,21 @@
       :drawer="compact"
       :open="drawerOpen"
       :typing-id="typingId"
+      :unread-count="scheduleUnreadCount"
       @new-chat="startNewChat"
       @select="selectConversation"
       @delete="deleteConversation"
       @load-more="loadMoreConversations"
       @collapse="compact ? (drawerOpen = false) : (sidebarCollapsed = true)"
       @expand="sidebarCollapsed = false"
+      @open-schedule="openSchedulePanel"
+    />
+    <SchedulePanel
+      :open="scheduleOpen"
+      :agents="agents"
+      @close="scheduleOpen = false"
+      @open-conversation="selectConversation"
+      @unread-changed="refreshScheduleUnread"
     />
     <Transition name="mask">
       <div v-if="compact && drawerOpen" class="drawer-mask" aria-hidden="true" @click="drawerOpen = false" />
@@ -51,6 +60,7 @@
         :loading-messages="loadingMessages"
         :loading-earlier="loadingEarlierMessages"
         :has-earlier="messagesHasEarlier"
+        :conversation-id="activeConversationId"
         v-model:live-expanded="liveExpanded"
         :live-steps="liveSteps"
         :pending-actions="pendingActions"
@@ -78,6 +88,7 @@ import { storeToRefs } from 'pinia'
 import { G2rainHttpError } from '@g2rain/http'
 import { t } from '../platform/i18n'
 import { Generator } from '../shared/id'
+import { useAccessTokenStore } from '../platform/stores/token.store'
 import { useSessionStore } from '../platform/stores/session.store'
 import { ChatApi } from './chat/api'
 import { historyToChatItems, mergeStep } from './chat/messages'
@@ -90,6 +101,7 @@ import type {
   ChatConversation,
   ChatMessageItem,
   ChatPromptTemplate,
+  ChatSendPayload,
   MessageCursor,
   ModelProfileItem,
   PendingTurnActions,
@@ -100,6 +112,7 @@ import type {
 } from './chat/type'
 import ConversationList from './chat/ConversationList.vue'
 import ChatPanel from './chat/ChatPanel.vue'
+import SchedulePanel from './chat/SchedulePanel.vue'
 
 /** 发送中断线后续传：最多 6 次，间隔 1s、2s、4s…上限 30s */
 const RESUME_MAX_ATTEMPTS = 6
@@ -151,8 +164,31 @@ const selectedModel = ref<string | null>(null)
 const agents = ref<AgentProfileItem[]>([])
 const models = ref<ModelProfileItem[]>([])
 const promptTemplates = ref<ChatPromptTemplate[]>([])
+const scheduleOpen = ref(false)
+const scheduleUnreadCount = ref(0)
+const tokenStore = useAccessTokenStore()
 
 let abortController: AbortController | null = null
+
+function openSchedulePanel(): void {
+  if (streaming.value) return
+  drawerOpen.value = false
+  activeNavKey.value = 'schedule'
+  scheduleOpen.value = true
+}
+
+async function refreshScheduleUnread(): Promise<void> {
+  if (!tokenStore.isLogin || tokenStore.isAnonymous) {
+    scheduleUnreadCount.value = 0
+    return
+  }
+  try {
+    const rows = await ChatApi.listUnreadScheduleRuns()
+    scheduleUnreadCount.value = rows.length
+  } catch {
+    scheduleUnreadCount.value = 0
+  }
+}
 
 function resumeDelayMs(attempt: number): number {
   return Math.min(RESUME_BASE_DELAY_MS * 2 ** attempt, RESUME_MAX_DELAY_MS)
@@ -391,6 +427,10 @@ function appendMessage(role: 'USER' | 'AGENT', content: string, extra?: Partial<
   })
 }
 
+function hasGeneratingAttachments(attachments?: ChatMessageItem['attachments']): boolean {
+  return !!attachments?.some((item) => item.status === 'GENERATING')
+}
+
 function applyProgress(event: TurnEvent): void {
   if (event.step) {
     liveSteps.value = mergeStep(liveSteps.value ?? [], event.step)
@@ -422,6 +462,10 @@ function applyResult(event: TurnEvent, startedAt: number, fallbackTraceId?: stri
     event.status === 'WAITING' && event.actions?.length
       ? { actions: event.actions, suggestions: event.suggestions ?? [] }
       : null
+  // 生成中附件需要 messageId 才能轮询；有 GENERATING 时重载历史以拿到业务 messageId
+  if (hasGeneratingAttachments(event.attachments) && event.conversationId) {
+    void loadMessages(event.conversationId)
+  }
 }
 
 /** 发送中断线：按退避调续传；RESULT 正常收口，GONE / 用尽则重载消息 */
@@ -510,12 +554,17 @@ async function probeActiveTurn(conversationId: string): Promise<void> {
   }
 }
 
-async function submitTurn(req: TurnRequest, optimisticUserText?: string): Promise<void> {
+async function submitTurn(
+  req: TurnRequest,
+  optimistic?: { text: string; attachments?: ChatMessageItem['attachments'] },
+): Promise<void> {
   if (streaming.value) return
 
-  if (optimisticUserText) {
-    lastUserInput.value = optimisticUserText
-    appendMessage('USER', optimisticUserText)
+  if (optimistic) {
+    lastUserInput.value = optimistic.text
+    appendMessage('USER', optimistic.text, {
+      attachments: optimistic.attachments?.length ? optimistic.attachments : undefined,
+    })
   }
 
   streaming.value = true
@@ -587,17 +636,21 @@ async function submitTurn(req: TurnRequest, optimisticUserText?: string): Promis
   }
 }
 
-async function sendUserInput(text: string): Promise<void> {
-  const trimmed = text.trim()
-  if (!trimmed) return
+async function sendUserInput(payload: ChatSendPayload): Promise<void> {
+  const trimmed = payload.text.trim()
+  if (!trimmed && !payload.fileIds.length) return
 
   const req = withComposerSelection({
     channel: 'web',
-    userInput: trimmed,
+    userInput: trimmed || undefined,
+    ...(payload.fileIds.length ? { fileIds: payload.fileIds } : {}),
     ...(activeConversationId.value ? { conversationId: activeConversationId.value } : {}),
     ...(pendingActions.value?.actions.includes('REPLY') ? { action: 'REPLY' as const } : {}),
   })
-  await submitTurn(req, trimmed)
+  await submitTurn(req, {
+    text: trimmed,
+    attachments: payload.attachments,
+  })
 }
 
 async function sendAction(action: ResumeAction, userInput?: string): Promise<void> {
@@ -609,12 +662,12 @@ async function sendAction(action: ResumeAction, userInput?: string): Promise<voi
     action,
     ...(userInput ? { userInput } : {}),
   })
-  await submitTurn(req, userInput)
+  await submitTurn(req, userInput ? { text: userInput } : undefined)
 }
 
 async function retryLast(): Promise<void> {
   if (!lastUserInput.value) return
-  await sendUserInput(lastUserInput.value)
+  await sendUserInput({ text: lastUserInput.value, fileIds: [], attachments: [] })
 }
 
 onMounted(() => {
@@ -626,6 +679,7 @@ onMounted(() => {
   }
   void loadConversations()
   void loadComposerOptions()
+  void refreshScheduleUnread()
 })
 </script>
 

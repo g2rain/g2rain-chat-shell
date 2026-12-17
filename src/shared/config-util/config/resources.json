@@ -1,0 +1,28 @@
+{
+  "pages": [
+    {
+      "pageName": "智能体会话",
+      "pageCode": "chat",
+      "linkPath": "/chat"
+    }
+  ],
+  "pageElements": [
+    {
+      "parentId": null,
+      "pageElementName": "schedule",
+      "pageElementCode": "chat:schedule",
+      "pageElementType": "button",
+      "pageCode": "chat",
+      "status": "ENABLED"
+    },
+    {
+      "parentId": null,
+      "pageElementName": "upload",
+      "pageElementCode": "chat:upload",
+      "pageElementType": "button",
+      "pageCode": "chat",
+      "status": "ENABLED"
+    }
+  ],
+  "apiEndpoints": []
+}

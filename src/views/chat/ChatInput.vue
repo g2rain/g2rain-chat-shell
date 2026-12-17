@@ -30,6 +30,21 @@
       </div>
 
       <div class="composer" :class="{ disabled }">
+        <div v-if="pendingFiles.length" class="composer__files">
+          <div v-for="item in pendingFiles" :key="item.localId" class="file-chip">
+            <span class="file-chip__name">{{ item.name }}</span>
+            <span v-if="item.error" class="file-chip__err">{{ item.error }}</span>
+            <span v-else-if="item.uploading" class="file-chip__progress">{{ item.progress }}%</span>
+            <button
+              type="button"
+              class="file-chip__remove"
+              :aria-label="$t('G2_BTN_REMOVE', '移除')"
+              @click="removePending(item.localId)"
+            >
+              ×
+            </button>
+          </div>
+        </div>
         <textarea
           ref="fieldRef"
           v-model="draft"
@@ -44,6 +59,25 @@
         />
         <div class="composer__footer">
           <div class="composer__tools">
+            <input
+              ref="fileInputRef"
+              type="file"
+              class="composer__file-input"
+              accept="image/*,video/*"
+              multiple
+              @change="onPickFiles"
+            />
+            <button
+              v-permission="'chat:upload'"
+              type="button"
+              class="composer__upload"
+              :disabled="disabled || pendingFiles.length >= MAX_ATTACHMENTS_PER_TURN"
+              :title="$t('CS_CHAT_UPLOAD', '上传图片 / 视频')"
+              :aria-label="$t('CS_CHAT_UPLOAD', '上传图片 / 视频')"
+              @click="triggerPick"
+            >
+              <UploadIcon />
+            </button>
             <label class="composer-select">
               <select
                 class="composer-select__native"
@@ -84,7 +118,7 @@
           <button
             type="button"
             class="composer__send"
-            :disabled="disabled || !draft.trim()"
+            :disabled="disabled || uploading || (!draft.trim() && !readyFileIds.length)"
             :aria-label="$t('CS_CHAT_SEND', '发送')"
             @click="submit"
           >
@@ -100,16 +134,33 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import { ElMessage } from 'element-plus'
+import { usePermission } from '@g2rain/platform/permission/vue'
 import { t } from '../../platform/i18n'
 import { useLocaleStore } from '../../platform/stores/locale.store'
 import { DictItemApi } from '../dict/api'
+import { ChatApi } from './api'
+import { MAX_ATTACHMENTS_PER_TURN } from './constants'
 import type {
   AgentProfileItem,
   ModelProfileItem,
   PendingTurnActions,
+  ReplyAttachment,
   ResumeAction,
+  ChatSendPayload,
 } from './type'
 import SendIcon from './icons/SendIcon.vue'
+import UploadIcon from './icons/UploadIcon.vue'
+
+interface PendingFile {
+  localId: string
+  name: string
+  contentType: string
+  uploading: boolean
+  progress: number
+  fileId?: number
+  error?: string
+}
 
 const props = defineProps<{
   disabled: boolean
@@ -123,13 +174,21 @@ const agentId = defineModel<number | null>('agentId', { required: true })
 const model = defineModel<string | null>('model', { required: true })
 
 const emit = defineEmits<{
-  send: [text: string]
+  send: [payload: ChatSendPayload]
   action: [action: ResumeAction, userInput?: string]
 }>()
 
 const draft = ref('')
 const fieldRef = ref<HTMLTextAreaElement | null>(null)
+const fileInputRef = ref<HTMLInputElement | null>(null)
+const pendingFiles = ref<PendingFile[]>([])
 const { locale: userLocale } = storeToRefs(useLocaleStore())
+
+const permission = usePermission()
+const uploading = computed(() => pendingFiles.value.some((item) => item.uploading))
+const readyFileIds = computed(
+  () => pendingFiles.value.filter((item) => item.fileId != null && !item.error).map((item) => item.fileId!),
+)
 
 /** RT_RESUME_ACTION 字典文案；按 locale 重载 */
 const actionLabelMap = ref<Partial<Record<ResumeAction, string>>>({})
@@ -226,11 +285,87 @@ function onEnter(event: KeyboardEvent): void {
   submit()
 }
 
+function triggerPick(): void {
+  if (props.disabled || permission.getPageElementStatus('chat:upload') !== 'ENABLED') return
+  fileInputRef.value?.click()
+}
+
+function removePending(localId: string): void {
+  pendingFiles.value = pendingFiles.value.filter((item) => item.localId !== localId)
+}
+
+async function onPickFiles(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  if (!files.length) return
+
+  const room = MAX_ATTACHMENTS_PER_TURN - pendingFiles.value.length
+  if (room <= 0) {
+    ElMessage.warning(t('CS_CHAT_UPLOAD_LIMIT', { max: MAX_ATTACHMENTS_PER_TURN }, '每轮最多上传 {max} 个附件'))
+    return
+  }
+  const selected = files.slice(0, room)
+  if (files.length > room) {
+    ElMessage.warning(t('CS_CHAT_UPLOAD_LIMIT', { max: MAX_ATTACHMENTS_PER_TURN }, '每轮最多上传 {max} 个附件'))
+  }
+
+  for (const file of selected) {
+    if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
+      ElMessage.warning(t('CS_CHAT_UPLOAD_TYPE', '仅支持图片或视频'))
+      continue
+    }
+    const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const pending: PendingFile = {
+      localId,
+      name: file.name,
+      contentType: file.type,
+      uploading: true,
+      progress: 0,
+    }
+    pendingFiles.value = [...pendingFiles.value, pending]
+    try {
+      const uploaded = await ChatApi.uploadWorkspaceFile(file, (percent) => {
+        const row = pendingFiles.value.find((item) => item.localId === localId)
+        if (row) row.progress = percent
+      })
+      const row = pendingFiles.value.find((item) => item.localId === localId)
+      if (!row) continue
+      row.uploading = false
+      row.progress = 100
+      row.fileId = uploaded.id
+    } catch (error) {
+      const row = pendingFiles.value.find((item) => item.localId === localId)
+      if (!row) continue
+      row.uploading = false
+      row.error = error instanceof Error ? error.message : t('CS_CHAT_UPLOAD_FAIL', '上传失败')
+    }
+  }
+}
+
 function submit(): void {
   const text = draft.value.trim()
-  if (!text || props.disabled) return
-  emit('send', text)
+  if (props.disabled || uploading.value) return
+  if (!text && !readyFileIds.value.length) return
+  if (pendingFiles.value.some((item) => item.uploading || item.error)) return
+
+  const attachments: ReplyAttachment[] = pendingFiles.value
+    .filter((item) => item.fileId != null)
+    .map((item) => ({
+      type: item.contentType.startsWith('video/') ? 'VIDEO' : 'IMAGE',
+      title: item.name,
+      content: '',
+      fileId: item.fileId,
+      status: 'READY',
+    }))
+
+  emit('send', {
+    text,
+    fileIds: readyFileIds.value.slice(),
+    attachments,
+  })
   draft.value = ''
+  pendingFiles.value = []
   void nextTick(autoResize)
 }
 
@@ -373,6 +508,66 @@ watch(draft, () => {
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+
+.composer__file-input {
+  display: none;
+}
+
+.composer__files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--g2-bg-muted, #f5f5f5);
+  color: var(--g2-text-secondary);
+  font-size: 12px;
+}
+
+.file-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 140px;
+}
+
+.file-chip__err {
+  color: var(--g2-color-danger, #f56c6c);
+}
+
+.file-chip__remove {
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.composer__upload {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--g2-border-color, #e5e5e5);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--g2-text-secondary, #8e8e8e);
+  cursor: pointer;
+}
+
+.composer__upload:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .composer-select {
