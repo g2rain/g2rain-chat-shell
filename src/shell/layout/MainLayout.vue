@@ -4,7 +4,7 @@
 
   <div v-else class="app-container">
     <div class="app-main">
-      <ChatPage />
+      <ChatPage :key="pageElementBoot.version.value" />
     </div>
     <Footer />
   </div>
@@ -15,6 +15,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import Footer from './Footer.vue'
 import { ChatPage } from '../../views'
+import { pageElementBoot } from '../../runtime/boot/resource'
 
 const route = useRoute()
 

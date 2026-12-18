@@ -17,7 +17,6 @@ import {
 import { i18n, t } from '../platform/i18n'
 import { initMainPlatform } from '../platform/main-platform'
 import { initThemeController } from '../platform/theme'
-import { useAccessTokenStore } from '../platform/stores/token.store'
 import { useLocaleStore } from '../platform/stores/locale.store'
 import { useRuntimeStore } from '../platform/stores/runtime.store'
 import { useSessionStore } from '../platform/stores/session.store'
@@ -28,7 +27,7 @@ import { initHttpClient } from './http'
 import { silenceNotified } from './http/notified'
 import { sso } from './auth/sso'
 import { startLocaleBoot } from './boot/locale.boot'
-import { permissionProvider, resourceManager } from './boot/resource'
+import { pageElementBoot, permissionProvider } from './boot/resource'
 // chat 壳只承载对话 UI，不需要侧栏菜单 / 权限菜单拉数，故不启 menu.boot。
 // import { startMenuBoot, setMenuBootRouter } from './boot/menu.boot'
 import { ensureQiankunStarted } from '../platform/apps/qiankun-adapter'
@@ -113,17 +112,7 @@ export async function boot(): Promise<App> {
 
   sso.start()
   await useSessionStore().bootstrapSession()
-  // 匿名会话不拉页面元素；登录员工才加载 chat:schedule / chat:upload 等权限
-  const tokenStore = useAccessTokenStore()
-  if (tokenStore.isLogin && !tokenStore.isAnonymous) {
-    try {
-      await resourceManager.init()
-    } catch (error) {
-      console.warn('[boot] 页面元素权限加载失败:', error)
-    }
-  } else {
-    resourceManager.clear()
-  }
+  await pageElementBoot.start()
   startLocaleBoot()
   // startMenuBoot()
   await router.isReady()

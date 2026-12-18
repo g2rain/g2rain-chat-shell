@@ -3,6 +3,7 @@
  */
 
 import type { PageElementStatus, PermissionProvider } from '@g2rain/platform/permission'
+import { readonly, ref, watch, type WatchStopHandle } from 'vue'
 import { useAccessTokenStore } from '../../platform/stores/token.store'
 import { getHttpClient } from '../http'
 import { getApplicationCode } from '../../shared/env'
@@ -70,6 +71,54 @@ class ResourceManager {
 }
 
 export const resourceManager = new ResourceManager()
+
+/**
+ * 页面元素启动：与 main-shell 的 page.boot 一致，启动时按当前身份加载一次，
+ * 之后监听登录状态（SSO 回调换到 token、退出、切换为访客）重新加载或清空。
+ */
+class PageElementBoot {
+  private stopWatch: WatchStopHandle | null = null
+  private readonly revision = ref(0)
+
+  /** 页面元素每次加载或清空后递增；页面以它为 key 重新挂载，使 v-permission 按新状态计算 */
+  readonly version = readonly(this.revision)
+
+  async start(): Promise<void> {
+    this.stop()
+    const tokenStore = useAccessTokenStore()
+    await this.sync()
+    this.stopWatch = watch(
+      () => [tokenStore.isLogin, tokenStore.isAnonymous],
+      () => {
+        void this.sync()
+      },
+    )
+  }
+
+  stop(): void {
+    if (this.stopWatch) {
+      this.stopWatch()
+      this.stopWatch = null
+    }
+  }
+
+  /** 登录员工拉取资源权限；匿名访客或未登录清空 */
+  private async sync(): Promise<void> {
+    const tokenStore = useAccessTokenStore()
+    if (!tokenStore.isLogin || tokenStore.isAnonymous) {
+      resourceManager.clear()
+    } else {
+      try {
+        await resourceManager.init()
+      } catch (error) {
+        console.warn('[PageElementBoot] 页面元素权限加载失败:', error)
+      }
+    }
+    this.revision.value++
+  }
+}
+
+export const pageElementBoot = new PageElementBoot()
 
 const resourcePermissionProvider: PermissionProvider = {
   hasPageElementPermission: (elementCode) => resourceManager.hasPageElementPermission(elementCode),
