@@ -137,7 +137,7 @@
                 </div>
               </div>
               <div v-if="loadingMore" class="list-status">{{ $t('CS_CHAT_LIST_LOADING_MORE', '加载更多…') }}</div>
-              <div v-else-if="!hasMore" class="list-status">{{ $t('CS_CHAT_LIST_NO_MORE', '没有更多会话') }}</div>
+              <div v-else-if="endReached" class="list-status">{{ $t('CS_CHAT_LIST_NO_MORE', '没有更多会话') }}</div>
             </nav>
           </div>
         </div>
@@ -202,6 +202,8 @@ const props = defineProps<{
   loading: boolean
   loadingMore?: boolean
   hasMore?: boolean
+  /** 向下翻页已到底，才显示「没有更多会话」 */
+  endReached?: boolean
   streaming: boolean
   collapsed?: boolean
   /** 刚生成标题的会话：标题以打字机效果出现一次 */
@@ -320,6 +322,12 @@ onBeforeUnmount(() => {
 <style scoped>
 .conversation-list.is-locked {
   pointer-events: none;
+}
+
+/* 处理中整体锁定：侧栏按钮按锁定态统一置灰，不依赖按钮自身 :disabled */
+.conversation-list.is-locked .nav-item,
+.conversation-list.is-locked .icon-btn {
+  color: var(--g2-text-placeholder);
 }
 
 .conversation-list {
@@ -459,7 +467,7 @@ onBeforeUnmount(() => {
 }
 
 .icon-btn:disabled {
-  opacity: 0.5;
+  color: var(--g2-text-placeholder);
   cursor: not-allowed;
 }
 
@@ -489,7 +497,7 @@ onBeforeUnmount(() => {
 }
 
 .nav-item:disabled {
-  opacity: 0.5;
+  color: var(--g2-text-placeholder);
   cursor: not-allowed;
 }
 

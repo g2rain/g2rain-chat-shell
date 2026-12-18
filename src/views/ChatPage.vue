@@ -7,6 +7,7 @@
       :loading="loadingConversations"
       :loading-more="loadingMoreConversations"
       :has-more="conversationsHasMore"
+      :end-reached="conversationsEndReached"
       :streaming="streaming"
       :collapsed="!compact && sidebarCollapsed"
       :drawer="compact"
@@ -145,6 +146,8 @@ const messages = ref<ChatMessageItem[]>([])
 const loadingConversations = ref(false)
 const loadingMoreConversations = ref(false)
 const conversationsHasMore = ref(true)
+/** 向下翻页确认已到底：只在加载更多返回为空时置位，列表初始为空或新增会话时不提示「没有更多」 */
+const conversationsEndReached = ref(false)
 const loadingMessages = ref(false)
 const loadingEarlierMessages = ref(false)
 const messagesHasEarlier = ref(false)
@@ -249,6 +252,7 @@ async function loadConversations(): Promise<void> {
   loadingConversations.value = true
   errorMessage.value = null
   conversationsHasMore.value = true
+  conversationsEndReached.value = false
   try {
     conversations.value = await ChatApi.listConversations()
     if (conversations.value.length === 0) conversationsHasMore.value = false
@@ -275,12 +279,14 @@ async function loadMoreConversations(): Promise<void> {
     })
     if (more.length === 0) {
       conversationsHasMore.value = false
+      conversationsEndReached.value = true
       return
     }
     const seen = new Set(conversations.value.map((item) => item.conversationId))
     const appended = more.filter((item) => !seen.has(item.conversationId))
     if (appended.length === 0) {
       conversationsHasMore.value = false
+      conversationsEndReached.value = true
       return
     }
     conversations.value = [...conversations.value, ...appended]
