@@ -76,7 +76,7 @@
               :aria-label="$t('CS_CHAT_UPLOAD', '上传图片 / 视频')"
               @click="triggerPick"
             >
-              <UploadIcon />
+              <AttachIcon />
             </button>
             <label class="composer-select">
               <select
@@ -150,7 +150,7 @@ import type {
   ChatSendPayload,
 } from './type'
 import SendIcon from './icons/SendIcon.vue'
-import UploadIcon from './icons/UploadIcon.vue'
+import AttachIcon from './icons/AttachIcon.vue'
 
 interface PendingFile {
   localId: string
