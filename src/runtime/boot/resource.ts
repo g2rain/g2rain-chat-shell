@@ -88,7 +88,7 @@ class PageElementBoot {
     const tokenStore = useAccessTokenStore()
     await this.sync()
     this.stopWatch = watch(
-      () => [tokenStore.isLogin, tokenStore.isAnonymous],
+      () => [tokenStore.isLogin, tokenStore.token?.sessionType],
       () => {
         void this.sync()
       },
@@ -102,10 +102,10 @@ class PageElementBoot {
     }
   }
 
-  /** 登录员工拉取资源权限；匿名访客或未登录清空 */
+  /** 已登录（含匿名/会员）拉取资源权限；未登录清空 */
   private async sync(): Promise<void> {
     const tokenStore = useAccessTokenStore()
-    if (!tokenStore.isLogin || tokenStore.isAnonymous) {
+    if (!tokenStore.isLogin) {
       resourceManager.clear()
     } else {
       try {
@@ -120,31 +120,8 @@ class PageElementBoot {
 
 export const pageElementBoot = new PageElementBoot()
 
-const resourcePermissionProvider: PermissionProvider = {
+export const permissionProvider: PermissionProvider = {
   hasPageElementPermission: (elementCode) => resourceManager.hasPageElementPermission(elementCode),
   getPageElementStatus: (elementCode) => resourceManager.getPageElementStatus(elementCode),
   hasApiPermission: (apiUrl, requestMethod) => resourceManager.hasApiPermission(apiUrl, requestMethod),
-}
-
-/** 匿名会话查不到页面元素，前端固定放开的元素 */
-const ANONYMOUS_ENABLED_ELEMENTS: ReadonlySet<string> = new Set(['chat:upload'])
-
-/**
- * 匿名会话：{@link ANONYMOUS_ENABLED_ELEMENTS} 中的元素 ENABLED，其余 VISIBLE（显示不可点）；登录用户走资源权限。
- */
-export const permissionProvider: PermissionProvider = {
-  hasPageElementPermission: (elementCode) =>
-    resourcePermissionProvider.hasPageElementPermission(elementCode),
-  getPageElementStatus: (elementCode) => {
-    try {
-      if (useAccessTokenStore().isAnonymous) {
-        return ANONYMOUS_ENABLED_ELEMENTS.has(elementCode) ? 'ENABLED' : 'VISIBLE'
-      }
-    } catch {
-      // Pinia 尚未就绪时按真实权限
-    }
-    return resourcePermissionProvider.getPageElementStatus(elementCode)
-  },
-  hasApiPermission: (apiUrl, requestMethod) =>
-    resourcePermissionProvider.hasApiPermission(apiUrl, requestMethod),
 }

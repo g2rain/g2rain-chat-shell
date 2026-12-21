@@ -59,7 +59,6 @@ export async function boot(): Promise<App> {
     locale: () => localeStore.locale,
   })
   app.use(G2rainPlatformUi, {
-    // 匿名会话经 permissionProvider 包装后为 VISIBLE，isPageElementEnabled 为 false
     permission: { isEnabled: (code) => isPageElementEnabled(permissionProvider, code) },
     onMissingProvider: (name) => {
       if ((import.meta.env as { DEV?: boolean }).DEV) {

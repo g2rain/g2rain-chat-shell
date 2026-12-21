@@ -89,8 +89,8 @@ import { storeToRefs } from 'pinia'
 import { G2rainHttpError } from '@g2rain/http'
 import { t } from '../platform/i18n'
 import { Generator } from '../shared/id'
-import { useAccessTokenStore } from '../platform/stores/token.store'
 import { useSessionStore } from '../platform/stores/session.store'
+import { resourceManager } from '../runtime/boot/resource'
 import { ChatApi } from './chat/api'
 import { historyToChatItems, mergeStep } from './chat/messages'
 import { baseTitle, useDocumentTitle } from './chat/document-title'
@@ -169,7 +169,6 @@ const models = ref<ModelProfileItem[]>([])
 const promptTemplates = ref<ChatPromptTemplate[]>([])
 const scheduleOpen = ref(false)
 const scheduleUnreadCount = ref(0)
-const tokenStore = useAccessTokenStore()
 
 let abortController: AbortController | null = null
 
@@ -181,7 +180,7 @@ function openSchedulePanel(): void {
 }
 
 async function refreshScheduleUnread(): Promise<void> {
-  if (!tokenStore.isLogin || tokenStore.isAnonymous) {
+  if (resourceManager.getPageElementStatus('chat:schedule') !== 'ENABLED') {
     scheduleUnreadCount.value = 0
     return
   }
