@@ -1,5 +1,10 @@
 <template>
-  <div class="chat-input" :class="{ 'is-empty': emptyLayout }">
+  <div
+    class="chat-input"
+    :class="{ 'is-empty': emptyLayout }"
+    @dragover.prevent
+    @drop.prevent="onDrop"
+  >
     <div class="chat-input__inner">
       <div v-if="pendingActions" class="action-bar">
         <div v-if="pendingActions.suggestions.length" class="suggestions">
@@ -56,6 +61,7 @@
           @keydown.enter="onEnter"
           @compositionstart="composing = true"
           @compositionend="onCompositionEnd"
+          @paste="onPaste"
         />
         <div class="composer__footer">
           <div class="composer__tools">
@@ -285,8 +291,12 @@ function onEnter(event: KeyboardEvent): void {
   submit()
 }
 
+function canUpload(): boolean {
+  return !props.disabled && permission.getPageElementStatus('chat:upload') === 'ENABLED'
+}
+
 function triggerPick(): void {
-  if (props.disabled || permission.getPageElementStatus('chat:upload') !== 'ENABLED') return
+  if (!canUpload()) return
   fileInputRef.value?.click()
 }
 
@@ -294,10 +304,7 @@ function removePending(localId: string): void {
   pendingFiles.value = pendingFiles.value.filter((item) => item.localId !== localId)
 }
 
-async function onPickFiles(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
-  input.value = ''
+async function addFiles(files: File[]): Promise<void> {
   if (!files.length) return
 
   const room = MAX_ATTACHMENTS_PER_TURN - pendingFiles.value.length
@@ -341,6 +348,27 @@ async function onPickFiles(event: Event): Promise<void> {
       row.error = error instanceof Error ? error.message : t('CS_CHAT_UPLOAD_FAIL', '上传失败')
     }
   }
+}
+
+async function onPickFiles(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  await addFiles(files)
+}
+
+function onDrop(event: DragEvent): void {
+  if (!canUpload()) return
+  const files = Array.from(event.dataTransfer?.files ?? [])
+  void addFiles(files)
+}
+
+function onPaste(event: ClipboardEvent): void {
+  if (!canUpload()) return
+  const files = Array.from(event.clipboardData?.files ?? [])
+  if (!files.length) return
+  event.preventDefault()
+  void addFiles(files)
 }
 
 function submit(): void {

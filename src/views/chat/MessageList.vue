@@ -21,8 +21,8 @@
               :default-expanded="message.progressExpanded"
             />
             <template v-if="message.role === 'USER'">
-              <pre class="message-text">{{ message.content }}</pre>
               <ReplyAttachments :attachments="message.attachments" />
+              <pre class="message-text">{{ message.content }}</pre>
             </template>
             <template v-else>
               <div class="message-text markdown" v-html="renderMarkdown(bodyOf(message.content))" />
@@ -289,6 +289,12 @@ async function copyMessage(message: ChatMessageItem): Promise<void> {
   border-radius: 22px;
   background: #e8f0fe;
   color: var(--g2-text-primary);
+}
+
+/* 用户消息：附件在文字上方，间距改到底边 */
+.message-row.is-user :deep(.media-attachments) {
+  margin-top: 0;
+  margin-bottom: 4px;
 }
 
 /* 暗色：中性深灰底（对齐常见对话产品，如 DeepSeek rgb(44,44,46)）+ 浅字 */
