@@ -317,7 +317,20 @@ async function selectConversation(conversationId: string): Promise<void> {
   await probeActiveTurn(conversationId)
 }
 
-async function loadMessages(conversationId: string): Promise<void> {
+/** 重新拉取当前会话消息；silent 时不显示加载态，失败保留现有消息，避免整个列表闪烁 */
+async function loadMessages(conversationId: string, options?: { silent?: boolean }): Promise<void> {
+  if (options?.silent) {
+    try {
+      const rows = await ChatApi.listMessages(conversationId)
+      if (activeConversationId.value !== conversationId) return
+      messages.value = historyToChatItems(rows)
+      messageCursor = messageCursorFromRows(rows)
+      messagesHasEarlier.value = rows.length > 0
+    } catch (error) {
+      errorMessage.value = toErrorMessage(error, t('CS_CHAT_ERR_HISTORY', '加载历史消息失败'))
+    }
+    return
+  }
   loadingMessages.value = true
   errorMessage.value = null
   messageCursor = null
@@ -422,18 +435,45 @@ function touchConversation(conversationId: string | null): void {
   conversations.value = [current, ...next]
 }
 
-function appendMessage(role: 'USER' | 'AGENT', content: string, extra?: Partial<ChatMessageItem>): void {
+/** @returns 本地生成的消息 id */
+function appendMessage(role: 'USER' | 'AGENT', content: string, extra?: Partial<ChatMessageItem>): string {
+  const id = Generator.random()
   messages.value.push({
-    id: Generator.random(),
+    id,
     role,
     content,
     ...extra,
     createdAtMs: extra?.createdAtMs ?? Date.now(),
   })
+  return id
 }
 
 function hasGeneratingAttachments(attachments?: ChatMessageItem['attachments']): boolean {
   return !!attachments?.some((item) => item.status === 'GENERATING')
+}
+
+/** 刚收到的回复只有本地 id：从历史中找到对应记录，只更新这一条的业务 messageId 与附件，供附件轮询使用 */
+async function bindPersistedReply(conversationId: string, localId: string, event: TurnEvent): Promise<void> {
+  try {
+    const items = historyToChatItems(await ChatApi.listMessages(conversationId))
+    const persisted = items.reverse().find(
+      (item) =>
+        item.role === 'AGENT'
+        && ((event.createdAtMs != null && item.createdAtMs === event.createdAtMs)
+          || (!!event.traceId && item.traceId === event.traceId)),
+    )
+    const local = messages.value.find((item) => item.id === localId)
+    // 已切换会话或消息已被替换：不再处理
+    if (!local) return
+    if (!persisted) {
+      await loadMessages(conversationId, { silent: true })
+      return
+    }
+    local.id = persisted.id
+    local.attachments = persisted.attachments
+  } catch {
+    // 失败不影响已展示的回复，重新打开会话时会再取附件状态
+  }
 }
 
 function applyProgress(event: TurnEvent): void {
@@ -451,9 +491,10 @@ function applyResult(event: TurnEvent, startedAt: number, fallbackTraceId?: stri
   if (event.conversationId) {
     activeConversationId.value = event.conversationId
   }
+  let replyId: string | null = null
   if (event.text) {
     // 优先服务端时间与耗时（与入库一致），缺失时用本地兜底；执行过程定格到这条回复上
-    appendMessage('AGENT', event.text, {
+    replyId = appendMessage('AGENT', event.text, {
       createdAtMs: event.createdAtMs,
       elapsedMs: event.elapsedMs ?? Date.now() - startedAt,
       progress: steps.length ? steps : undefined,
@@ -467,9 +508,9 @@ function applyResult(event: TurnEvent, startedAt: number, fallbackTraceId?: stri
     event.status === 'WAITING' && event.actions?.length
       ? { actions: event.actions, suggestions: event.suggestions ?? [] }
       : null
-  // 生成中附件需要 messageId 才能轮询；有 GENERATING 时重载历史以拿到业务 messageId
-  if (hasGeneratingAttachments(event.attachments) && event.conversationId) {
-    void loadMessages(event.conversationId)
+  // 生成中附件需要业务 messageId 才能轮询：只更新这条回复，不重载整个消息列表
+  if (replyId && hasGeneratingAttachments(event.attachments) && event.conversationId) {
+    void bindPersistedReply(event.conversationId, replyId, event)
   }
 }
 
@@ -633,7 +674,7 @@ async function submitTurn(
     } catch {
       if (controller.signal.aborted) return
     }
-    await loadMessages(meta.conversationId)
+    await loadMessages(meta.conversationId, { silent: true })
   } finally {
     streaming.value = false
     liveSteps.value = null

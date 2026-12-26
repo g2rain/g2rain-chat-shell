@@ -74,7 +74,7 @@ export const resourceManager = new ResourceManager()
 
 /**
  * 页面元素启动：与 main-shell 的 page.boot 一致，启动时按当前身份加载一次，
- * 之后监听登录状态（SSO 回调换到 token、退出、切换为访客）重新加载或清空。
+ * 之后监听身份变化（SSO 回调换到 token、退出、切换为访客、切换机构或用户）重新加载或清空。
  */
 class PageElementBoot {
   private stopWatch: WatchStopHandle | null = null
@@ -87,8 +87,14 @@ class PageElementBoot {
     this.stop()
     const tokenStore = useAccessTokenStore()
     await this.sync()
+    // 逐项监听而不是监听返回数组的函数：后者每次都是新数组，普通的 token 刷新也会触发，导致整页重新挂载
     this.stopWatch = watch(
-      () => [tokenStore.isLogin, tokenStore.token?.sessionType],
+      [
+        () => tokenStore.isLogin,
+        () => tokenStore.token?.sessionType,
+        () => tokenStore.token?.organId,
+        () => tokenStore.token?.userId,
+      ],
       () => {
         void this.sync()
       },
