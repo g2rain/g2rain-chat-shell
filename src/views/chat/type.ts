@@ -15,7 +15,7 @@ export type ToolKind =
   | 'ANALYZE'
   | 'REPORT'
   | 'BUSINESS'
-export type ReplyAttachmentType = 'REPORT' | 'TABLE' | 'IMAGE' | 'VIDEO'
+export type ReplyAttachmentType = 'REPORT' | 'TABLE' | 'IMAGE' | 'VIDEO' | 'AUDIO'
 export type AttachmentStatus = 'GENERATING' | 'READY' | 'FAILED'
 
 /** 表格附件正文。rows 可能只是前若干行，total 为真实行数 */
@@ -97,7 +97,7 @@ export interface TurnRequest {
   action?: ResumeAction
   /** 用户时区（IANA 名），可空 */
   timeZone?: string
-  /** 本轮用户上传的文件 ID（图片 / 视频） */
+  /** 本轮用户上传的文件 ID（图片 / 视频 / 录音）；只有录音时须带 userInput */
   fileIds?: number[]
 }
 

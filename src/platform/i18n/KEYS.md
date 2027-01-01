@@ -35,6 +35,19 @@
 | CS_CHAT_MODEL | 模型 | ChatInput |
 | CS_CHAT_MODEL_DEFAULT | 默认模型 | ChatInput |
 | CS_CHAT_SEND | 发送 | ChatInput |
+| CS_CHAT_VOICE_INPUT | 语音输入 | ChatInput |
+| CS_CHAT_VOICE | 语音 | ChatInput |
+| CS_CHAT_VOICE_LISTENING | 正在听，请说话 | ChatInput |
+| CS_CHAT_VOICE_DONE | 说完了 | ChatInput |
+| CS_CHAT_VOICE_RECOGNIZING | 正在识别… | ChatInput |
+| CS_CHAT_VOICE_EMPTY | 没有听清，请再说一次 | ChatInput |
+| CS_CHAT_VOICE_RECOGNIZE_FAIL | 识别失败 | ChatInput |
+| CS_CHAT_VOICE_DENIED | 没有麦克风权限，请在浏览器或手机设置里允许使用麦克风 | ChatInput |
+| CS_CHAT_VOICE_NO_DEVICE | 没有找到麦克风 | ChatInput |
+| CS_CHAT_VOICE_UNSUPPORTED | 当前浏览器或网址不支持录音 | ChatInput |
+| CS_CHAT_VOICE_FAIL | 录音失败，请重试 | ChatInput |
+| CS_CHAT_VOICE_PLAY | 播放录音 | MediaAttachments |
+| CS_CHAT_VOICE_EXPIRED | 录音已过期 | MediaAttachments |
 | CS_CHAT_DISCLAIMER | G2rain Chat 由 AI 生成内容… | ChatInput |
 | CS_CHAT_MSG_LOADING | 加载历史消息… | MessageList |
 | CS_CHAT_ELAPSED | 耗时 | MessageList |

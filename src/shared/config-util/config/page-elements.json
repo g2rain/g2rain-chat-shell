@@ -14,5 +14,13 @@
     "pageElementType": "button",
     "pageCode": "chat",
     "status": "ENABLED"
+  },
+  {
+    "parentId": null,
+    "pageElementName": "voice",
+    "pageElementCode": "chat:voice",
+    "pageElementType": "button",
+    "pageCode": "chat",
+    "status": "ENABLED"
   }
 ]

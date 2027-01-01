@@ -56,7 +56,7 @@ const reports = computed(() => props.attachments?.filter((item) => item.type ===
 const tables = computed(() => (props.attachments?.filter((item) => item.type === 'TABLE') ?? [])
   .map((attachment) => ({ attachment, table: tableOf(attachment) })))
 const hasMedia = computed(
-  () => !!props.attachments?.some((item) => item.type === 'IMAGE' || item.type === 'VIDEO'),
+  () => !!props.attachments?.some((item) => item.type === 'IMAGE' || item.type === 'VIDEO' || item.type === 'AUDIO'),
 )
 const hasAny = computed(() => hasMedia.value || reports.value.length > 0 || tables.value.length > 0)
 

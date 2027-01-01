@@ -37,9 +37,21 @@
       <div class="composer" :class="{ disabled }">
         <div v-if="pendingFiles.length" class="composer__files">
           <div v-for="item in pendingFiles" :key="item.localId" class="file-chip">
-            <span class="file-chip__name">{{ item.name }}</span>
+            <span class="file-chip__name">{{ item.voice ? $t('CS_CHAT_VOICE', '语音') : item.name }}</span>
             <span v-if="item.error" class="file-chip__err">{{ item.error }}</span>
+            <span v-else-if="item.uploading && item.voice" class="file-chip__progress">
+              {{ $t('CS_CHAT_VOICE_RECOGNIZING', '正在识别…') }}
+            </span>
             <span v-else-if="item.uploading" class="file-chip__progress">{{ item.progress }}%</span>
+            <button
+              v-if="item.error && item.voice"
+              type="button"
+              class="file-chip__retry"
+              :disabled="disabled"
+              @click="recognize(item.localId)"
+            >
+              {{ $t('G2_BTN_RETRY', '重试') }}
+            </button>
             <button
               type="button"
               class="file-chip__remove"
@@ -63,7 +75,18 @@
           @compositionend="onCompositionEnd"
           @paste="onPaste"
         />
-        <div class="composer__footer">
+        <div v-if="recording" class="voice-bar" role="status">
+          <span class="voice-bar__dot" aria-hidden="true" />
+          <span class="voice-bar__text">{{ $t('CS_CHAT_VOICE_LISTENING', '正在听，请说话') }}</span>
+          <span class="voice-bar__time" aria-hidden="true">{{ recordedSeconds }} / {{ VOICE_MAX_SECONDS }}s</span>
+          <button type="button" class="voice-bar__btn" @click="cancelRecording">
+            {{ $t('G2_BTN_CANCEL', '取消') }}
+          </button>
+          <button type="button" class="voice-bar__btn primary" @click="finishRecording">
+            {{ $t('CS_CHAT_VOICE_DONE', '说完了') }}
+          </button>
+        </div>
+        <div v-else class="composer__footer">
           <div class="composer__tools">
             <input
               ref="fileInputRef"
@@ -121,10 +144,23 @@
               </select>
             </label>
           </div>
+          <!-- 权限加在外层：v-permission 直接作用于按钮时会清掉 disabled -->
+          <span v-permission="'chat:voice'" class="composer__voice-slot">
+            <button
+              type="button"
+              class="composer__voice"
+              :disabled="!canRecord"
+              :title="$t('CS_CHAT_VOICE_INPUT', '语音输入')"
+              :aria-label="$t('CS_CHAT_VOICE_INPUT', '语音输入')"
+              @click="startRecording"
+            >
+              <MicIcon />
+            </button>
+          </span>
           <button
             type="button"
             class="composer__send"
-            :disabled="disabled || uploading || (!draft.trim() && !readyFileIds.length)"
+            :disabled="disabled || uploading || (!draft.trim() && !hasReadyMedia)"
             :aria-label="$t('CS_CHAT_SEND', '发送')"
             @click="submit"
           >
@@ -138,7 +174,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { ElMessage } from 'element-plus'
 import { usePermission } from '@g2rain/platform/permission/vue'
@@ -146,7 +182,9 @@ import { t } from '../../platform/i18n'
 import { useLocaleStore } from '../../platform/stores/locale.store'
 import { DictItemApi } from '../dict/api'
 import { ChatApi } from './api'
-import { MAX_ATTACHMENTS_PER_TURN } from './constants'
+import { MAX_ATTACHMENTS_PER_TURN, VOICE_MAX_SECONDS } from './constants'
+import { isNotified } from '../../runtime/http/notified'
+import { useVoiceRecorder, VoiceError } from './voice-recorder'
 import type {
   AgentProfileItem,
   ModelProfileItem,
@@ -157,6 +195,7 @@ import type {
 } from './type'
 import SendIcon from './icons/SendIcon.vue'
 import AttachIcon from './icons/AttachIcon.vue'
+import MicIcon from './icons/MicIcon.vue'
 
 interface PendingFile {
   localId: string
@@ -166,6 +205,8 @@ interface PendingFile {
   progress: number
   fileId?: number
   error?: string
+  /** 语音输入的录音；识别失败时保留，供重试 */
+  voice?: File
 }
 
 const props = defineProps<{
@@ -194,6 +235,28 @@ const permission = usePermission()
 const uploading = computed(() => pendingFiles.value.some((item) => item.uploading))
 const readyFileIds = computed(
   () => pendingFiles.value.filter((item) => item.fileId != null && !item.error).map((item) => item.fileId!),
+)
+
+/** 有可单独发送的图片或视频；录音不能脱离文字单独发送 */
+const hasReadyMedia = computed(() =>
+  pendingFiles.value.some((item) => item.fileId != null && !item.error && !item.voice),
+)
+
+const {
+  recording,
+  seconds: recordedSeconds,
+  start: startRecorder,
+  stop: stopRecorder,
+  cancel: cancelRecording,
+} = useVoiceRecorder(() => void finishRecording())
+/** 等待麦克风授权中，避免重复点击 */
+const startingRecorder = ref(false)
+const canRecord = computed(
+  () =>
+    !props.disabled
+    && !startingRecorder.value
+    && !uploading.value
+    && pendingFiles.value.length < MAX_ATTACHMENTS_PER_TURN,
 )
 
 /** RT_RESUME_ACTION 字典文案；按 locale 重载 */
@@ -301,7 +364,10 @@ function triggerPick(): void {
 }
 
 function removePending(localId: string): void {
+  const removed = pendingFiles.value.find((item) => item.localId === localId)
   pendingFiles.value = pendingFiles.value.filter((item) => item.localId !== localId)
+  // 录音没有发送就不保留；上传途中移除的由 recognize 删除
+  if (removed?.voice && removed.fileId != null) void ChatApi.discardVoice(removed.fileId)
 }
 
 async function addFiles(files: File[]): Promise<void> {
@@ -357,6 +423,94 @@ async function onPickFiles(event: Event): Promise<void> {
   await addFiles(files)
 }
 
+function voiceErrorText(error: unknown): string {
+  const reason = error instanceof VoiceError ? error.reason : 'FAILED'
+  if (reason === 'DENIED') return t('CS_CHAT_VOICE_DENIED', '没有麦克风权限，请在浏览器或手机设置里允许使用麦克风')
+  if (reason === 'NO_DEVICE') return t('CS_CHAT_VOICE_NO_DEVICE', '没有找到麦克风')
+  if (reason === 'UNSUPPORTED') return t('CS_CHAT_VOICE_UNSUPPORTED', '当前浏览器或网址不支持录音')
+  return t('CS_CHAT_VOICE_FAIL', '录音失败，请重试')
+}
+
+async function startRecording(): Promise<void> {
+  if (!canRecord.value || permission.getPageElementStatus('chat:voice') !== 'ENABLED') return
+  startingRecorder.value = true
+  try {
+    await startRecorder()
+  } catch (error) {
+    ElMessage.warning(voiceErrorText(error))
+  } finally {
+    startingRecorder.value = false
+  }
+}
+
+/** 结束录音并识别：文本追加到输入框，由用户确认后再发送 */
+async function finishRecording(): Promise<void> {
+  if (!recording.value) return
+  let file: File | null
+  try {
+    file = await stopRecorder()
+  } catch (error) {
+    ElMessage.warning(voiceErrorText(error))
+    return
+  }
+  if (!file) {
+    ElMessage.warning(t('CS_CHAT_VOICE_EMPTY', '没有听清，请再说一次'))
+    return
+  }
+  const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  pendingFiles.value = [
+    ...pendingFiles.value,
+    { localId, name: file.name, contentType: file.type, uploading: true, progress: 0, voice: file },
+  ]
+  await recognize(localId)
+}
+
+/** 上传录音（已上传过的不再传）并识别 */
+async function recognize(localId: string): Promise<void> {
+  // 途中可能被用户移除，每次都重新取
+  const current = (): PendingFile | undefined => pendingFiles.value.find((item) => item.localId === localId)
+  const row = current()
+  if (!row?.voice) return
+  row.uploading = true
+  row.error = undefined
+  try {
+    const fileId = row.fileId ?? (await ChatApi.uploadWorkspaceFile(row.voice)).id
+    const uploaded = current()
+    if (!uploaded) {
+      void ChatApi.discardVoice(fileId)
+      return
+    }
+    uploaded.fileId = fileId
+    const text = await ChatApi.transcribe(fileId)
+    const done = current()
+    if (!done) return
+    if (!text) {
+      removePending(localId)
+      ElMessage.warning(t('CS_CHAT_VOICE_EMPTY', '没有听清，请再说一次'))
+      return
+    }
+    done.uploading = false
+    draft.value += text
+    void nextTick(() => fieldRef.value?.focus())
+  } catch (error) {
+    const failed = current()
+    if (!failed) return
+    failed.uploading = false
+    failed.error = t('CS_CHAT_VOICE_RECOGNIZE_FAIL', '识别失败')
+    if (!isNotified(error)) ElMessage.error(failed.error)
+  }
+}
+
+onBeforeUnmount(cancelRecording)
+
+// 录音中开始了新一轮（如点了确认按钮）：放弃录音
+watch(
+  () => props.disabled,
+  (disabled) => {
+    if (disabled) cancelRecording()
+  },
+)
+
 function onDrop(event: DragEvent): void {
   if (!canUpload()) return
   const files = Array.from(event.dataTransfer?.files ?? [])
@@ -371,16 +525,21 @@ function onPaste(event: ClipboardEvent): void {
   void addFiles(files)
 }
 
+function attachmentTypeOf(contentType: string): ReplyAttachment['type'] {
+  if (contentType.startsWith('audio/')) return 'AUDIO'
+  return contentType.startsWith('video/') ? 'VIDEO' : 'IMAGE'
+}
+
 function submit(): void {
   const text = draft.value.trim()
-  if (props.disabled || uploading.value) return
-  if (!text && !readyFileIds.value.length) return
+  if (props.disabled || uploading.value || recording.value) return
+  if (!text && !hasReadyMedia.value) return
   if (pendingFiles.value.some((item) => item.uploading || item.error)) return
 
   const attachments: ReplyAttachment[] = pendingFiles.value
     .filter((item) => item.fileId != null)
     .map((item) => ({
-      type: item.contentType.startsWith('video/') ? 'VIDEO' : 'IMAGE',
+      type: attachmentTypeOf(item.contentType),
       title: item.name,
       content: '',
       fileId: item.fileId,
@@ -598,6 +757,101 @@ watch(draft, () => {
   cursor: not-allowed;
 }
 
+.file-chip__retry {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--g2-color-primary, #5b6cff);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.composer__voice-slot {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.composer__voice {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--g2-text-primary);
+  cursor: pointer;
+}
+
+.composer__voice:not(:disabled):hover {
+  background: color-mix(in srgb, var(--g2-text-primary) 8%, transparent);
+}
+
+.composer__voice:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 录音中：占用工具栏位置，按钮放大便于点按 */
+.voice-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+}
+
+.voice-bar__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--g2-color-danger, #f56c6c);
+  animation: voice-pulse 1.2s ease-in-out infinite;
+}
+
+.voice-bar__text {
+  color: var(--g2-text-primary);
+  font-size: 16px;
+}
+
+.voice-bar__time {
+  margin-right: auto;
+  color: var(--g2-text-secondary);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-bar__btn {
+  height: 44px;
+  padding: 0 20px;
+  border: 1px solid var(--g2-border-color, #e5e5e5);
+  border-radius: 22px;
+  background: transparent;
+  color: var(--g2-text-primary);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.voice-bar__btn.primary {
+  border-color: var(--g2-color-primary, #5b6cff);
+  background: var(--g2-color-primary, #5b6cff);
+  color: #fff;
+}
+
+@keyframes voice-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-bar__dot {
+    animation: none;
+  }
+}
+
 .composer-select {
   position: relative;
   flex-shrink: 0;
@@ -694,6 +948,7 @@ watch(draft, () => {
 
 /* 触屏：发送按钮点击区域加大 */
 @media (hover: none) {
+  .composer__voice,
   .composer__send {
     width: 40px;
     height: 40px;

@@ -20,6 +20,8 @@ import type {
 
 const MULTIPART_HEADERS = { 'Content-Type': 'multipart/form-data' }
 const PART_RETRIES = 2
+/** 语音识别等待上限：略大于 model-nexus 的 transcription-timeout（60s），覆盖客户端缺省的 10s */
+const TRANSCRIBE_TIMEOUT_MS = 65_000
 
 interface FileUploadInit {
   uploadToken: string
@@ -269,6 +271,22 @@ export class ChatApi {
       return ChatApi.uploadDirect(file, onProgress)
     }
     return ChatApi.uploadMultipart(file, onProgress)
+  }
+
+  /** 删除未发送的录音；没有删除权限或失败时不提示，由文件库到期清理 */
+  static async discardVoice(fileId: number): Promise<void> {
+    const http = getHttpClient()
+    await http.axios.delete(`/basis/file_object/${fileId}`).catch(() => undefined)
+  }
+
+  /** 识别已上传的录音；没有人声时返回空串 */
+  static async transcribe(fileId: number): Promise<string> {
+    const http = getHttpClient()
+    const res = await http.client.post<{ text?: string }>('/harness/chat/transcription', undefined, {
+      params: { fileId },
+      timeout: TRANSCRIBE_TIMEOUT_MS,
+    })
+    return (res.data?.text ?? '').trim()
   }
 
   static async createFileLink(fileId: number): Promise<string> {

@@ -4,6 +4,7 @@
       v-for="(item, index) in items"
       :key="`${item.fileId ?? item.generationId ?? index}-${item.type}`"
       class="media-card"
+      :class="{ 'is-audio': item.type === 'AUDIO' }"
     >
       <div v-if="item.status === 'GENERATING'" class="media-placeholder">
         {{ $t('CS_CHAT_MEDIA_GENERATING', '生成中') }}
@@ -20,6 +21,14 @@
         >
           <img :src="links[item.fileId]" :alt="item.title || $t('CS_CHAT_MEDIA_IMAGE', '图片')" />
         </button>
+        <audio
+          v-else-if="item.type === 'AUDIO'"
+          class="media-audio"
+          controls
+          preload="none"
+          :src="links[item.fileId]"
+          :aria-label="$t('CS_CHAT_VOICE_PLAY', '播放录音')"
+        />
         <video
           v-else
           class="media-video"
@@ -28,6 +37,9 @@
           :src="links[item.fileId]"
         />
       </template>
+      <div v-else-if="item.type === 'AUDIO' && item.fileId && failed[item.fileId]" class="media-placeholder">
+        {{ $t('CS_CHAT_VOICE_EXPIRED', '录音已过期') }}
+      </div>
       <div v-else class="media-placeholder">{{ $t('CS_CHAT_MEDIA_LOADING', '加载中…') }}</div>
     </article>
 
@@ -48,10 +60,14 @@ const props = defineProps<{ attachments?: ReplyAttachment[] }>()
 
 const items = computed(
   () =>
-    props.attachments?.filter((item) => item.type === 'IMAGE' || item.type === 'VIDEO') ?? [],
+    props.attachments?.filter(
+      (item) => item.type === 'IMAGE' || item.type === 'VIDEO' || item.type === 'AUDIO',
+    ) ?? [],
 )
 
 const links = reactive<Record<number, string>>({})
+/** 取链接失败的文件；录音到期清理后会进入这里 */
+const failed = reactive<Record<number, boolean>>({})
 const previewUrl = ref<string | null>(null)
 let cancelled = false
 
@@ -65,6 +81,7 @@ async function resolveLinks(): Promise<void> {
       if (!cancelled) links[fileId] = url
     } catch {
       /* 单张失败不影响其余 */
+      if (!cancelled) failed[fileId] = true
     }
   }
 }
@@ -117,6 +134,24 @@ onBeforeUnmount(() => {
 .media-video {
   width: 220px;
   background: #000;
+}
+
+.media-card.is-audio {
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.media-audio {
+  display: block;
+  width: 260px;
+  max-width: 100%;
+  height: 40px;
+}
+
+.media-card.is-audio .media-placeholder {
+  width: 160px;
+  height: 40px;
 }
 
 .media-placeholder {

@@ -1,6 +1,12 @@
 /** 每轮附件上限（与 runtime media.max-attachments-per-turn 缺省一致） */
 export const MAX_ATTACHMENTS_PER_TURN = 4
 
+/** 单段语音输入时长上限（秒）；16k WAV 约 0.92MB，须小于 runtime media.max-audio-size */
+export const VOICE_MAX_SECONDS = 30
+
+/** 语音识别要求的采样率 */
+export const VOICE_SAMPLE_RATE = 16_000
+
 /** 直接上传上限（与 basis max-size 缺省 10MB 一致）；超过走分片 */
 export const DIRECT_UPLOAD_MAX_BYTES = 10 * 1024 * 1024
 
